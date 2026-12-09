@@ -2517,6 +2517,26 @@ details.dialogue-info > summary:hover .dialogue-info-toggle { border-color: var(
 .relation-help { margin-top: 2px; }
 @media (max-width: 640px) { .option-estate-row { grid-template-columns: 1fr; } }
 
+/* Вариант ответа: метки пилота, кому показывать, как увидят пилоты */
+.option-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 6px; }
+.option-tools .token-bar { margin-bottom: 0; }
+.option-audiences { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12px; }
+.option-audiences label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.option-audiences.is-limited .token-bar-label { color: var(--primary-color); opacity: 1; }
+.option-preview { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 4px; font-size: 11px; opacity: 0.8; }
+.option-preview:empty { display: none; }
+.option-preview .is-hidden { opacity: 0.55; text-decoration: line-through; }
+.option-preview .is-variant { color: var(--primary-color); }
+
+/* Единое продолжение выбора */
+.choice-continue { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--primary-border); }
+.choice-continue-toggle { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.choice-continue > .form-help { margin: 4px 0 0 22px; }
+.choice-continue-fields { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0 22px; }
+.choice-continue-fields[hidden] { display: none; }
+.choice-continue-fields select { flex: 1 1 220px; min-width: 0; }
+.tree-node-badge.continue-badge { opacity: 0.9; }
+
 .conversation-preview {
     margin: 0 0 16px;
     padding: 10px 12px;

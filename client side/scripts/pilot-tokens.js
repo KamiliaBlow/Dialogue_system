@@ -10,11 +10,20 @@
 // Вариант реплики: основная реплика звучит Лансеру; у неё может быть замена для Кавалера
 // в Доме ('cavalier') и для Кавалера-изгнанника ('exile'). Нет замены — звучит основная.
 // То же у вариантов ответа: свой текст для Кавалера и для изгнанника.
+// Вариант ответа можно показывать не всем: opt.audiences — список из cavalier / exile / lancer
+// (нет поля — всем). Остальным пилотам ответ не показывается.
 // Используется терминалом (dialogue.js) и превью студии.
 
 export const TOKENS = Object.freeze(['Name', 'FullName', 'Title', 'House']);
 export const AUDIENCES = Object.freeze(['cavalier', 'exile']);
 export const AUDIENCE_LABELS = Object.freeze({ cavalier: 'Кавалер в Доме', exile: 'Изгнанник', lancer: 'Лансер' });
+export const OPTION_AUDIENCES = Object.freeze(['cavalier', 'exile', 'lancer']);
+
+// Виден ли вариант ответа пилоту этой аудитории.
+export function optionVisibleTo(option, audience) {
+    const list = option?.audiences;
+    return !Array.isArray(list) || list.length === 0 || list.includes(audience);
+}
 
 const TOKEN_RE = /<(Name|FullName|Title|House)>( ?)/g;
 const TOKEN_TEST = /<(?:Name|FullName|Title|House)>/;
@@ -101,9 +110,12 @@ export function prepareConversation(conversation, profile) {
     const out = { ...resolved, text: applyTokens(resolved.text, values) };
     if (out.fakeName) out.fakeName = applyTokens(out.fakeName, values);
     if (out.choice?.options) {
+        // Ответы не для этого сословия убираются. Если не осталось ни одного — показываем все,
+        // чтобы пилот не застрял на выборе без кнопок (студия предупреждает о таком при сохранении).
+        const visible = out.choice.options.filter(opt => optionVisibleTo(opt, audience));
         out.choice = {
             ...out.choice,
-            options: out.choice.options.map(opt => {
+            options: (visible.length ? visible : out.choice.options).map(opt => {
                 const shown = opt.variants?.[audience] || opt.text;
                 const prepared = {
                     ...opt,
@@ -111,6 +123,7 @@ export function prepareConversation(conversation, profile) {
                     text: applyTokens(shown, values)
                 };
                 delete prepared.variants;
+                delete prepared.audiences;
                 return prepared;
             })
         };

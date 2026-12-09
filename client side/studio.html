@@ -455,6 +455,14 @@
                         <input type="hidden" id="choice-id">
                         <div id="choice-options-list"></div>
                         <button id="add-choice-option-btn" class="btn btn-small" type="button">+ Добавить вариант</button>
+                        <div class="choice-continue">
+                            <label class="choice-continue-toggle"><input type="checkbox" id="choice-continue-enabled"> Единое продолжение</label>
+                            <div class="form-help">После своих реплик все ответы сходятся в одну общую реплику и идут дальше вместе. Ответ, который «никуда не ведёт», сразу переходит к продолжению; ветка ответа, которая сама кончается выбором, продолжение не получает.</div>
+                            <div class="choice-continue-fields" id="choice-continue-fields" hidden>
+                                <select id="choice-continue-branch" class="form-input" aria-label="Ветка продолжения"></select>
+                                <select id="choice-continue-character" class="form-input" title="Кто говорит первую реплику продолжения" aria-label="Кто говорит в продолжении"></select>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -598,6 +606,23 @@
                 <select class="option-character form-input hidden" title="Кто говорит первую реплику новой ветки" aria-label="Кто говорит в новой ветке"></select>
                 <button class="btn btn-small btn-danger remove-option-btn" type="button" aria-label="Удалить ответ">×</button>
             </div>
+            <div class="option-tools">
+                <div class="token-bar option-token-bar" role="toolbar" aria-label="Вставить данные пилота в ответ">
+                    <span class="token-bar-label">Пилот:</span>
+                    <button type="button" class="btn btn-small token-btn" data-token="Name" title="Позывной пилота">&lt;Name&gt;</button>
+                    <button type="button" class="btn btn-small token-btn" data-token="FullName" title="Имя без титула и Дома">&lt;FullName&gt;</button>
+                    <button type="button" class="btn btn-small token-btn" data-token="Title" title="«леди» / «лорд» у Кавалера в Доме, иначе пусто">&lt;Title&gt;</button>
+                    <button type="button" class="btn btn-small token-btn" data-token="House" title="Дом в родительном падеже: «Дома Стекла»">&lt;House&gt;</button>
+                </div>
+                <div class="option-audiences" role="group" aria-label="Кому показывать ответ">
+                    <span class="token-bar-label">Показывать:</span>
+                    <label><input type="checkbox" class="option-audience" value="cavalier" checked> Кавалеру в Доме</label>
+                    <label><input type="checkbox" class="option-audience" value="exile" checked> Изгнаннику</label>
+                    <label><input type="checkbox" class="option-audience" value="lancer" checked> Лансеру</label>
+                </div>
+            </div>
+            <div class="token-warning option-token-warning" role="status" hidden></div>
+            <div class="option-preview" aria-live="polite"></div>
             <div class="option-estates">
                 <label class="option-estates-toggle"><input type="checkbox" class="option-estates-enabled"> Альтернативный ответ для сословия</label>
                 <div class="option-estates-fields" hidden>

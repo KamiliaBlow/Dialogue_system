@@ -7,6 +7,7 @@ import ChartManager from './admin-charts.js';
 import AdminUtils from './admin-utils.js';
 import { escapeHtml, escapeAttr } from '../escape-utils.js';
 import { initShell, toast } from './admin-shell.js';
+import { clickSound } from '../ui-sound.js';
 
 const { ITEMS_PER_PAGE } = AppConfig;
 const TABS = ['overview', 'players', 'music'];
@@ -52,7 +53,10 @@ class AdminApp {
 
     initTabs() {
         document.querySelectorAll('.admin-tabs .admin-tab').forEach(tab => {
-            tab.addEventListener('click', () => this.openTab(tab.dataset.tab));
+            tab.addEventListener('click', () => {
+                clickSound();
+                this.openTab(tab.dataset.tab);
+            });
         });
     }
 

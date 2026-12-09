@@ -16,6 +16,8 @@ const FADE_OUT_MS = 220;      // затухание при уходе со ст�
 const FADE_IN_MS = 450;       // нарастание на новой странице
 const MAX_GAP_S = 15;         // поправка на время перехода не больше этого (вкладку могли надолго свернуть)
 
+import { clickSound } from './ui-sound.js';
+
 const PLAYER_CSS = `
 #music-float-btn {
     position: fixed;
@@ -217,6 +219,7 @@ class MusicPlayer {
     bindEvents() {
         this.floatBtn.addEventListener('click', (e) => {
             e.stopPropagation();
+            clickSound();
             this.popup.style.display = this.popup.style.display === 'none' || !this.popup.style.display ? 'flex' : 'none';
         });
         this.popup.addEventListener('click', (e) => e.stopPropagation());

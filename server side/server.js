@@ -13,9 +13,11 @@ const multer = require('multer');
 
 const config = require('./config');
 const Logger = require('./utils/logger');
+const securityLog = require('./utils/securityLog');
 const { requireAuth, requireAdmin } = require('./middleware/auth');
 const { Validator, validateBody } = require('./utils/validator');
 const { BASE_FRAME_WIDTH: PORTRAIT_BASE_WIDTH, portraitForClient } = require('./utils/portrait');
+const { audiencesForClient, expandContinuations } = require('./utils/dialogueFlow');
 
 // Темы терминала. green = GMS, yellow = IPS-N, ktb = КТБ, horus = HORUS, ssc = Smith-Shimano Corpro,
 // ha = Harrison Armory.
@@ -222,6 +224,14 @@ if (!hasSSL && !config.ALLOW_HTTP) {
 
 const app = express();
 
+// Доверенный прокси: только если сервер реально стоит за nginx/Cloudflare и в .env задан
+// TRUST_PROXY (число прокси-слоёв). Иначе не трогаем — клиент сможет подделать IP через
+// заголовок X-Forwarded-For, и лимиты/журнал безопасности станут бесполезны.
+if (config.TRUST_PROXY) {
+    const hops = Number(config.TRUST_PROXY);
+    app.set('trust proxy', Number.isInteger(hops) && hops > 0 ? hops : 1);
+}
+
 // ====== Security headers (Helmet) ======
 app.use(helmet({
     contentSecurityPolicy: {
@@ -339,6 +349,7 @@ const csrfOriginCheck = (req, res, next) => {
     }
     const origin = req.headers.origin || req.headers.referer;
     if (!origin) {
+        securityLog.blockedOrigin(req, 'запрос без Origin/Referer');
         return res.status(403).json({ message: 'Запрос без Origin запрещён' });
     }
     let normalized = origin;
@@ -347,6 +358,7 @@ const csrfOriginCheck = (req, res, next) => {
         normalized = u.origin;
     } catch {}
     if (!config.CORS_ORIGINS.includes(normalized)) {
+        securityLog.blockedOrigin(req, `недопустимый origin "${String(origin).slice(0, 120)}"`);
         return res.status(403).json({ message: 'Недопустимый источник запроса' });
     }
     next();
@@ -354,23 +366,41 @@ const csrfOriginCheck = (req, res, next) => {
 app.use(csrfOriginCheck);
 
 // ====== Rate limiting ======
-// Общий лимит для всего API.
+// Доверенные IP (локальные + RATE_LIMIT_TRUSTED_IPS из .env) получают повышенный лимит:
+// чужой брутфорс с общего/NAT-адреса не должен блокировать собственный вход владельца.
+// Внимание: req.ip зависит от trust proxy — если сервер за nginx/Cloudflare, добавьте
+// в .env TRUST_PROXY=1 (один прокси) иначе req.ip у всех клиентов совпадёт.
+const RATE_LIMIT_LOCAL_IPS = ['::1', '127.0.0.1', '::ffff:127.0.0.1'];
+function isRateLimitTrusted(req) {
+    return RATE_LIMIT_LOCAL_IPS.includes(req.ip) || config.RATE_LIMIT_TRUSTED_IPS.includes(req.ip);
+}
+function rateLimitMaxFor(req, normalMax) {
+    return isRateLimitTrusted(req) ? config.RATE_LIMIT_TRUSTED_MAX : normalMax;
+}
+
+// Общий лимит для всего API. Каждое срабатывание пишется в журнал безопасности (logs/security-*.log).
 const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,   // 15 минут
-    max: 300,                   // 300 запросов на IP за окно
+    max: (req) => rateLimitMaxFor(req, 300),   // 300 запросов на IP за окно
     standardHeaders: true,
     legacyHeaders: false,
-    message: { message: 'Слишком много запросов, попробуйте позже' }
+    handler: (req, res) => {
+        securityLog.rateLimited(req, 'api');
+        res.status(429).json({ message: 'Слишком много запросов, попробуйте позже' });
+    }
 });
 app.use('/api', apiLimiter);
 
 // Строгий лимит для аутентификации (защита от brute-force / credential stuffing).
 const authLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 10,                    // 10 попыток на IP за 15 минут
+    max: (req) => rateLimitMaxFor(req, 10),     // 10 попыток на IP за 15 минут
     standardHeaders: true,
     legacyHeaders: false,
-    message: { message: 'Слишком много попыток входа, попробуйте позже' }
+    handler: (req, res) => {
+        securityLog.rateLimited(req, 'auth');
+        res.status(429).json({ message: 'Слишком много попыток входа, попробуйте позже' });
+    }
 });
 
 function initDatabase() {
@@ -822,6 +852,20 @@ tables.forEach(sql => db.run(sql));
         });
     });
 
+    // Кому показывается вариант ответа: пусто — всем, иначе список через запятую (cavalier,exile,lancer).
+    db.run(`ALTER TABLE choice_options ADD COLUMN option_audiences TEXT NOT NULL DEFAULT ''`, (err) => {
+        if (err && !err.message.includes('duplicate column')) {
+            Logger.error('Migration error (option_audiences):', err.message);
+        }
+    });
+
+    // Единое продолжение выбора: ветка, в которую сходятся все ответы после своих реплик.
+    db.run(`ALTER TABLE conversations ADD COLUMN continue_branch TEXT DEFAULT NULL`, (err) => {
+        if (err && !err.message.includes('duplicate column')) {
+            Logger.error('Migration error (continue_branch):', err.message);
+        }
+    });
+
     migrateConversationVariants();
 
     db.all("PRAGMA table_info(user_relations)", [], (err, cols) => {
@@ -1003,6 +1047,9 @@ authRoutes.post('/login', authLimiter, validateBody({
             const valid = await bcrypt.compare(password, hashToCheck);
 
             if (!user || !valid) {
+                // Журнал безопасности: неудачная попытка входа (брутфорс пишется сериями).
+                // Пароль не логируется — только логин и причина отказа.
+                securityLog.failedLogin(req, username, user ? 'неверный пароль' : 'пользователь не найден');
                 return res.status(401).json({ message: 'Неверные данные' });
             }
 
@@ -1014,6 +1061,8 @@ authRoutes.post('/login', authLimiter, validateBody({
                 }
                 req.session.userId = user.id;
                 req.session.username = user.username;
+
+                securityLog.loginSuccess(req, user.username);
 
                 res.json({
                     message: 'Успешная авторизация',
@@ -2369,9 +2418,13 @@ function formatDialogueForClient(dialogue, characters, conversations, choices, g
                     if (ch.option_text_cavalier) optionVariants.cavalier = ch.option_text_cavalier;
                     if (ch.option_text_exile) optionVariants.exile = ch.option_text_exile;
                     if (Object.keys(optionVariants).length) opt.variants = optionVariants;
+                    // Кому показывать ответ; нет поля — всем.
+                    const audiences = audiencesForClient(ch.option_audiences);
+                    if (audiences) opt.audiences = audiences;
                     return opt;
                 })
             };
+            if (c.continue_branch) convObj.choice.continueBranch = c.continue_branch;
         }
         
         branches[c.branch_id].push(convObj);
@@ -2398,7 +2451,7 @@ function formatDialogueForClient(dialogue, characters, conversations, choices, g
         }
     });
     
-    return result;
+    return expandContinuations(result);
 }
 
 // Получить список всех частот
@@ -2415,7 +2468,10 @@ const setupLimiter = rateLimit({
     max: 5,
     standardHeaders: true,
     legacyHeaders: false,
-    message: { message: 'Слишком много попыток, попробуйте позже' }
+    handler: (req, res) => {
+        securityLog.rateLimited(req, 'setup');
+        res.status(429).json({ message: 'Слишком много попыток, попробуйте позже' });
+    }
 });
 
 app.post('/api/setup/first-admin', setupLimiter, (req, res) => {

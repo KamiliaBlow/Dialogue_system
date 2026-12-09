@@ -5,6 +5,7 @@
 // терминала (briefing/player.html во фрейме). Фоновая музыка на это время встаёт на паузу.
 // Плеер сообщает «прослушан» (дошёл до финального экрана) и «выйти» через postMessage.
 import AppConfig from './config.js';
+import { clickSound } from './ui-sound.js';
 
 const API = AppConfig.API_URL;
 const state = { list: [], unread: 0, open: false };
@@ -42,10 +43,6 @@ function renderBanner() {
     mark.hidden = !state.unread;
     mark.querySelector('b').textContent = state.unread;
     mark.title = `Непрослушанных брифингов: ${state.unread}`;
-}
-
-function clickSound() {
-    try { const a = new Audio('assets/sounds/click.mp3'); a.volume = .4; a.play().catch(() => {}); } catch { /* без звука */ }
 }
 
 // ---------- режим «Запись» ----------

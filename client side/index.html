@@ -682,6 +682,7 @@
 
 	<script type="module">
 		import AppConfig from './scripts/config.js';
+		import { clickSound } from './scripts/ui-sound.js';
 
 		document.addEventListener('DOMContentLoaded', () => {
 
@@ -715,6 +716,7 @@
 					adminBtn.setAttribute('aria-label', 'Админ-панель');
 					// Если интерфейс уже появляется по одному (boot.js), кнопка встаёт в общий ряд.
 					if (document.body.classList.contains('boot-staged')) adminBtn.classList.add('ui-in');
+					adminBtn.addEventListener('click', clickSound);
 					document.body.appendChild(adminBtn);
 				})
 				.catch(() => {});

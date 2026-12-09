@@ -3,6 +3,7 @@ const express = require('express');
 const Logger = require('../../utils/logger');
 const { sanitizeAssetPath } = require('./shared');
 const { portraitForClient } = require('../../utils/portrait');
+const { normalizeAudiences, audiencesForClient, expandContinuations } = require('../../utils/dialogueFlow');
 
 module.exports = (db, upload) => {
     const router = express.Router();
@@ -367,6 +368,31 @@ router.post('/conversations', (req, res) => {
             });
     });
 
+    // Единое продолжение выбора: ветка, в которую сходятся ответы после своих реплик (null — снять).
+    router.put('/conversations/:id/continue', (req, res) => {
+        const { id } = req.params;
+        const raw = req.body.continueBranch;
+        const continueBranch = typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 200) : null;
+        db.get('SELECT * FROM conversations WHERE id = ?', [id], (err, conv) => {
+            if (err) return res.status(500).json({ message: 'Ошибка получения реплики' });
+            if (!conv) return res.status(404).json({ message: 'Реплика не найдена' });
+            const save = () => db.run('UPDATE conversations SET continue_branch = ? WHERE id = ?', [continueBranch, id], (err) => {
+                if (err) return res.status(500).json({ message: 'Ошибка сохранения продолжения' });
+                res.json({ message: continueBranch ? 'Единое продолжение сохранено' : 'Единое продолжение снято' });
+            });
+            if (!continueBranch) return save();
+            if (continueBranch === 'main' || continueBranch === conv.branch_id) {
+                return res.status(400).json({ message: 'Продолжением не может быть ветка, где стоит сам выбор' });
+            }
+            db.get('SELECT id FROM conversations WHERE dialogue_id = ? AND branch_id = ? LIMIT 1',
+                [conv.dialogue_id, continueBranch], (err, first) => {
+                if (err) return res.status(500).json({ message: 'Ошибка проверки ветки' });
+                if (!first) return res.status(400).json({ message: 'В ветке продолжения нет реплик' });
+                save();
+            });
+        });
+    });
+
     // Удалить реплику
     router.delete('/conversations/:id', (req, res) => {
         const conversationId = req.params.id;
@@ -465,10 +491,10 @@ router.post('/conversations', (req, res) => {
                             
                             db.run(`INSERT INTO choice_options (conversation_id, choice_id, option_id, option_text, target_branch, sort_order,
                                         relation_global_char_id, relation_require_min, relation_require_max, relation_effect,
-                                        option_text_cavalier, option_text_exile) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                                        option_text_cavalier, option_text_exile, option_audiences) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                                 [conversationId, choiceId, optionId, optionText, branchId, sortOrder || 0,
                                  relation.charId, relation.min, relation.max, relation.effect,
-                                 estateTexts.cavalier, estateTexts.exile], function(err) {
+                                 estateTexts.cavalier, estateTexts.exile, normalizeAudiences(req.body.optionAudiences)], function(err) {
                                     if (err) {
                                         db.run('ROLLBACK');
                                         return res.status(500).json({ message: 'Ошибка создания выбора' });
@@ -628,7 +654,7 @@ router.post('/conversations', (req, res) => {
     // Перемычки линии связи (студия): пустой список — линия снова идёт напрямую.
     router.put('/dialogues/:id/edge-points', (req, res) => {
         const { edgeKey, points } = req.body;
-        if (typeof edgeKey !== 'string' || !/^(seq:\d+:\d+|choice:\d+)$/.test(edgeKey)) {
+        if (typeof edgeKey !== 'string' || !/^(seq:\d+:\d+|choice:\d+|cont:\d+:\d+)$/.test(edgeKey)) {
             return res.status(400).json({ message: 'Неизвестная связь' });
         }
         if (!Array.isArray(points) || points.length > 30) return res.status(400).json({ message: 'Некорректные точки' });
@@ -659,6 +685,18 @@ router.post('/conversations', (req, res) => {
                 if (this.changes === 0) return res.status(404).json({ message: 'Ответ не найден' });
                 db.run('DELETE FROM dialogue_edge_points WHERE edge_key = ?', [`choice:${choiceOptionId}`]);
                 res.json({ message: 'Связь ответа обрезана' });
+            });
+        }
+
+        // Связь «единого продолжения»: снимается у выбора целиком, ветка продолжения остаётся.
+        if (type === 'continue') {
+            const { choiceConversationId } = req.body;
+            if (!choiceConversationId) return res.status(400).json({ message: 'choiceConversationId обязателен' });
+            return db.run('UPDATE conversations SET continue_branch = NULL WHERE id = ?', [choiceConversationId], function(err) {
+                if (err) return res.status(500).json({ message: 'Ошибка обрезки связи' });
+                if (this.changes === 0) return res.status(404).json({ message: 'Реплика не найдена' });
+                db.run("DELETE FROM dialogue_edge_points WHERE edge_key LIKE ?", [`cont:${choiceConversationId}:%`]);
+                res.json({ message: 'Единое продолжение снято' });
             });
         }
 
@@ -764,9 +802,10 @@ router.post('/conversations', (req, res) => {
 
         db.run(`INSERT INTO choice_options (conversation_id, choice_id, option_id, option_text, target_branch, sort_order,
                     relation_global_char_id, relation_require_min, relation_require_max, relation_effect,
-                    option_text_cavalier, option_text_exile) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                    option_text_cavalier, option_text_exile, option_audiences) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [conversationId, choiceId, optionId, optionText, targetBranch, sortOrder || 0,
-             relation.charId, relation.min, relation.max, relation.effect, estateTexts.cavalier, estateTexts.exile],
+             relation.charId, relation.min, relation.max, relation.effect, estateTexts.cavalier, estateTexts.exile,
+             normalizeAudiences(req.body.optionAudiences)],
             function(err) {
                 if (err) return res.status(500).json({ message: 'Ошибка создания выбора' });
                 res.status(201).json({ message: 'Выбор создан', choiceOptionId: this.lastID });
@@ -781,10 +820,10 @@ router.post('/conversations', (req, res) => {
 
         db.run(`UPDATE choice_options SET choice_id = ?, option_id = ?, option_text = ?, target_branch = ?, sort_order = ?,
                     relation_global_char_id = ?, relation_npc_id = NULL, relation_require_min = ?, relation_require_max = ?, relation_effect = ?,
-                    option_text_cavalier = ?, option_text_exile = ? WHERE id = ?`,
+                    option_text_cavalier = ?, option_text_exile = ?, option_audiences = ? WHERE id = ?`,
             [choiceId, optionId, optionText, targetBranch, sortOrder,
              relation.charId, relation.min, relation.max, relation.effect,
-             estateTexts.cavalier, estateTexts.exile, id],
+             estateTexts.cavalier, estateTexts.exile, normalizeAudiences(req.body.optionAudiences), id],
             function(err) {
                 if (err) return res.status(500).json({ message: 'Ошибка обновления выбора' });
                 if (this.changes === 0) return res.status(404).json({ message: 'Выбор не найден' });
@@ -929,9 +968,12 @@ router.post('/conversations', (req, res) => {
                         if (ch.option_text_cavalier) optionVariants.cavalier = ch.option_text_cavalier;
                         if (ch.option_text_exile) optionVariants.exile = ch.option_text_exile;
                         if (Object.keys(optionVariants).length) opt.variants = optionVariants;
+                        const audiences = audiencesForClient(ch.option_audiences);
+                        if (audiences) opt.audiences = audiences;
                         return opt;
                     })
                 };
+                if (c.continue_branch) convObj.choice.continueBranch = c.continue_branch;
             }
             
             branches[c.branch_id].push(convObj);
@@ -950,7 +992,7 @@ router.post('/conversations', (req, res) => {
             }
         });
         
-        return result;
+        return expandContinuations(result);
     }
 
     // ==================== ГЕНЕРАЦИЯ ID ====================

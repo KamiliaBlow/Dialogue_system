@@ -1,5 +1,13 @@
 import debug from '../debug.js';
 
+// Подпись ответа на связи; ответ не для всех сословий помечается: «[К И] текст».
+const AUDIENCE_SHORT = { cavalier: 'К', exile: 'И', lancer: 'Л' };
+function optionLabel(choice) {
+    const list = String(choice?.option_audiences || '').split(',').filter(a => AUDIENCE_SHORT[a]);
+    const text = choice?.option_text || '';
+    return list.length && list.length < 3 ? `[${list.map(a => AUDIENCE_SHORT[a]).join(' ')}] ${text}` : text;
+}
+
 class DialogueTreeVisualizer {
     constructor(containerId, options = {}) {
         this.containerId = containerId;
@@ -230,6 +238,50 @@ class DialogueTreeVisualizer {
         
         this.buildSequentialEdges(conversationsByBranch);
         this.buildChoiceEdges();
+        this.buildContinueEdges(conversationsByBranch);
+    }
+
+    // Единое продолжение выбора: конец каждой ветки ответа → первая реплика общей ветки.
+    // Ответ без своей ветки ведёт в продолжение прямо от реплики с выбором (подпись — текст ответа).
+    // Ветка, которая сама кончается выбором, продолжение не получает — так же, как в терминале.
+    buildContinueEdges(conversationsByBranch) {
+        this.data.conversations.forEach(conv => {
+            const cont = conv.continue_branch;
+            const contConvs = cont ? conversationsByBranch.get(cont) : null;
+            if (!contConvs?.length) return;
+            const targetId = `conv_${contConvs[0].id}`;
+            if (this.nodes.has(targetId)) this.nodes.get(targetId).isContinuation = true;
+            const choices = this.data.choices.filter(ch => ch.conversation_id === conv.id);
+            const sources = new Map();   // id ноды-источника → подписи
+            const addSource = (id, label) => {
+                if (!sources.has(id)) sources.set(id, []);
+                if (label) sources.get(id).push(label);
+            };
+            choices.forEach(ch => {
+                if (ch.target_branch === cont) return;
+                const own = ch.target_branch ? conversationsByBranch.get(ch.target_branch) : null;
+                if (!own?.length) {
+                    addSource(`conv_${conv.id}`, optionLabel(ch));
+                    return;
+                }
+                const lastId = `conv_${own[own.length - 1].id}`;
+                if (this.nodes.get(lastId)?.hasChoice) return;
+                addSource(lastId, null);
+            });
+            sources.forEach((labels, sourceId) => {
+                if (!this.nodes.has(sourceId) || !this.nodes.has(targetId) || sourceId === targetId) return;
+                if (this.edges.some(e => e.source === sourceId && e.target === targetId)) return;
+                this.edges.push({
+                    id: `cont_${conv.id}_${sourceId}`,
+                    key: `cont:${conv.id}:${this.nodes.get(sourceId).conversationId}`,
+                    source: sourceId,
+                    target: targetId,
+                    type: 'continue',
+                    choiceConversationId: conv.id,
+                    label: labels.join(' / ') || null
+                });
+            });
+        });
     }
     
     buildSequentialEdges(conversationsByBranch) {
@@ -281,7 +333,7 @@ class DialogueTreeVisualizer {
                                 type: 'choice',
                                 key: `choice:${choice.id}`,
                                 choiceOptionId: choice.id,
-                                label: choice.option_text
+                                label: optionLabel(choice)
                             });
                         }
                     }
@@ -458,11 +510,12 @@ class DialogueTreeVisualizer {
 
             const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             path.setAttribute('d', d);
-            path.setAttribute('class', `tree-edge ${edge.type === 'choice' ? 'choice-edge' : ''}`);
+            path.setAttribute('class', `tree-edge ${edge.type === 'choice' ? 'choice-edge' : ''} ${edge.type === 'continue' ? 'continue-edge' : ''}`);
             path.setAttribute('data-edge-id', edge.id);
             path.setAttribute('marker-end', edge.type === 'choice' ? 'url(#arrowhead-choice)' : 'url(#arrowhead)');
             path.setAttribute('stroke-width', 2 * zoom);
             if (edge.type === 'choice') path.setAttribute('stroke-dasharray', `${5 * zoom}, ${3 * zoom}`);
+            if (edge.type === 'continue') path.setAttribute('stroke-dasharray', `${1.5 * zoom}, ${4 * zoom}`);
             this.edgesGroup.appendChild(path);
 
             // Широкая невидимая копия — по ней ловятся наведение, ножницы и двойной клик.
@@ -666,6 +719,7 @@ class DialogueTreeVisualizer {
             <div class="tree-node-header">
                 <span class="tree-node-speaker">${this.escapeHtml(nodeData.speaker)}</span>
                 ${nodeData.hasChoice ? '<span class="tree-node-badge choice-badge">Выбор</span>' : ''}
+                ${nodeData.isContinuation ? '<span class="tree-node-badge continue-badge" title="Единое продолжение: сюда сходятся ответы выбора">⤵ общее</span>' : ''}
                 ${nodeData.variantAudiences.length ? `<span class="tree-node-badge variant-badge" title="Своя реплика для: ${nodeData.variantAudiences.map(a => ({ cavalier: 'Кавалера в Доме', exile: 'изгнанника' }[a] || a)).join(', ')}">⇄ ${nodeData.variantAudiences.map(a => ({ cavalier: 'К', exile: 'И' }[a] || '')).join('')}</span>` : ''}
             </div>
             <div class="tree-node-text">${this.escapeHtml(textPreview)}</div>
@@ -829,7 +883,8 @@ class DialogueTreeVisualizer {
             type: edge.type,
             fromConversationId: source?.conversationId,
             toConversationId: target?.conversationId,
-            choiceOptionId: edge.choiceOptionId || null
+            choiceOptionId: edge.choiceOptionId || null,
+            choiceConversationId: edge.choiceConversationId || null
         });
     }
 

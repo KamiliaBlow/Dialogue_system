@@ -6,7 +6,7 @@ import debug from '../debug.js';
 import { escapeHtml, escapeAttr } from '../escape-utils.js';
 import { readPortrait, portraitCss } from '../portrait-frame.js';
 import DialogueTreeVisualizer from './dialogue-tree-visualizer.js';
-import { TOKENS, hasTokens, prepareConversation, applyTokens, tokenValues } from '../pilot-tokens.js';
+import { TOKENS, hasTokens, prepareConversation, applyTokens, tokenValues, OPTION_AUDIENCES, AUDIENCE_LABELS } from '../pilot-tokens.js';
 import { planTyping, typingTimeline } from '../typing-text.js';
 import { analyzeVoice } from '../voice-analysis.js';
 import store, { assetUrl, fileName } from './studio-store.js';
@@ -430,9 +430,11 @@ export default class DialogueEditor {
     async cutEdge(edge) {
         try {
             const data = await api.conversations.cut(edge);
-            toast(edge.type === 'choice'
-                ? 'Связь ответа обрезана: ответ теперь завершает диалог'
-                : `Связь обрезана: отдельно ${data.moved || 1} реплик(а)`, 'success');
+            const messages = {
+                choice: 'Связь ответа обрезана: ответ теперь завершает диалог',
+                continue: 'Единое продолжение снято у выбора: ветка продолжения осталась отдельно'
+            };
+            toast(messages[edge.type] || `Связь обрезана: отдельно ${data.moved || 1} реплик(а)`, 'success');
             await this.reload();
         } catch (error) {
             toast(error.message || 'Ошибка обрезки связи', 'error');
@@ -490,6 +492,7 @@ export default class DialogueEditor {
         this.el('choice-id').value = choices.length ? choices[0].choice_id : '';
         this.el('choice-options-list').textContent = '';
         if (choices.length) this.renderChoiceOptions(choices);
+        this.fillContinueFields(conv, choices);
 
         const modal = this.el('conversation-modal');
         modal.style.display = 'flex';
@@ -627,6 +630,8 @@ export default class DialogueEditor {
         });
         this.refreshTypingProfile(this.typingUi());
 
+        this.el('choice-options-list').querySelectorAll('.choice-option').forEach(opt => this.updateOptionHints(opt));
+
         const conv = this.formConversation();
         document.querySelectorAll('.conversation-preview .preview-line').forEach(line => {
             const shown = prepareConversation(conv, PREVIEW_PILOTS[line.dataset.audience]);
@@ -637,13 +642,22 @@ export default class DialogueEditor {
         });
     }
 
-    insertToken(token) {
+    // scope — вариант ответа, из панели меток которого нажали: метка идёт в его поле
+    // (в то, где стоял курсор, иначе в основной текст ответа).
+    insertToken(token, scope = null) {
         // Кнопки меток не забирают фокус (mousedown → preventDefault), поэтому активное поле —
         // то, в котором пользователь печатал. Запасной вариант — последнее поле с фокусом.
         const active = document.activeElement;
-        const target = active?.matches?.('[data-token-target]') && !active.disabled
-            ? active
-            : (this.lastTokenTarget?.isConnected ? this.lastTokenTarget : this.el('conversation-text'));
+        const usable = el => el?.matches?.('[data-token-target]') && !el.disabled && el.isConnected;
+        let target;
+        if (scope) {
+            target = [active, this.lastTokenTarget].find(el => usable(el) && scope.contains(el))
+                || scope.querySelector('.option-text');
+        } else {
+            target = usable(active)
+                ? active
+                : (this.lastTokenTarget?.isConnected ? this.lastTokenTarget : this.el('conversation-text'));
+        }
         const text = `<${token}>`;
         const start = target.selectionStart ?? target.value.length;
         const end = target.selectionEnd ?? target.value.length;
@@ -766,7 +780,26 @@ export default class DialogueEditor {
         });
         q('.option-estates-enabled').checked = !!(texts.cavalier || texts.exile);
         estatesFields.hidden = !q('.option-estates-enabled').checked;
-        q('.option-estates-enabled').addEventListener('change', e => { estatesFields.hidden = !e.target.checked; });
+        q('.option-estates-enabled').addEventListener('change', e => {
+            estatesFields.hidden = !e.target.checked;
+            this.updateOptionHints(optionDiv);
+        });
+        optionDiv.querySelectorAll('.option-estate-enabled').forEach(box =>
+            box.addEventListener('change', () => this.updateOptionHints(optionDiv)));
+
+        // Кому показывать ответ: пусто в базе — всем.
+        const stored = String(ch?.option_audiences || '').split(',').filter(a => OPTION_AUDIENCES.includes(a));
+        const audienceBoxes = [...optionDiv.querySelectorAll('.option-audience')];
+        audienceBoxes.forEach(box => {
+            box.checked = stored.length === 0 || stored.includes(box.value);
+            box.addEventListener('change', () => this.updateOptionHints(optionDiv));
+        });
+
+        // Метки пилота прямо у ответа: вставляются в поле этого ответа, где стоит курсор.
+        optionDiv.querySelectorAll('.option-token-bar .token-btn').forEach(btn => {
+            btn.addEventListener('mousedown', e => e.preventDefault());
+            btn.addEventListener('click', () => this.insertToken(btn.dataset.token, optionDiv));
+        });
 
         // Отношения: без персонажа ответ ни на чьё отношение не влияет.
         const relationSection = q('.choice-option-relation');
@@ -806,6 +839,113 @@ export default class DialogueEditor {
             optionDiv.remove();
         });
         container.appendChild(optionDiv);
+        this.updateOptionHints(optionDiv);
+    }
+
+    // Аудитории, которым показывается ответ (отмеченные галочки).
+    optionAudiencesOf(optionDiv) {
+        return [...optionDiv.querySelectorAll('.option-audience')].filter(b => b.checked).map(b => b.value);
+    }
+
+    // Текст ответа для аудитории: свой вариант для сословия, если включён, иначе основной.
+    optionTextFor(optionDiv, audience) {
+        const main = optionDiv.querySelector('.option-text').value;
+        if (!optionDiv.querySelector('.option-estates-enabled').checked) return main;
+        const row = optionDiv.querySelector(`.option-estate-row[data-audience="${audience}"]`);
+        const own = row && row.querySelector('.option-estate-enabled').checked ? row.querySelector('.option-estate-text').value : '';
+        return own.trim() ? own : main;
+    }
+
+    // Предпросмотр ответа у трёх тестовых пилотов, предупреждение о неизвестных метках.
+    updateOptionHints(optionDiv) {
+        const audiences = this.optionAudiencesOf(optionDiv);
+        optionDiv.querySelector('.option-audiences').classList.toggle('is-limited', audiences.length < OPTION_AUDIENCES.length);
+
+        const fields = [...optionDiv.querySelectorAll('.option-text, .option-estate-text')]
+            .filter(el => !el.disabled).map(el => el.value).join(' ');
+        const unknown = [...new Set(this.unknownTokens(fields))];
+        const warning = optionDiv.querySelector('.option-token-warning');
+        warning.hidden = unknown.length === 0;
+        warning.textContent = unknown.length
+            ? `Неизвестная метка ${unknown.map(t => `<${t}>`).join(', ')} — в терминале выведется как есть. Доступны: ${TOKENS.map(t => `<${t}>`).join(' ')}.`
+            : '';
+
+        const preview = optionDiv.querySelector('.option-preview');
+        preview.textContent = '';
+        const main = optionDiv.querySelector('.option-text').value;
+        const needed = hasTokens(fields) || audiences.length < OPTION_AUDIENCES.length
+            || OPTION_AUDIENCES.some(a => this.optionTextFor(optionDiv, a) !== main);
+        if (!main.trim() || !needed) return;
+        OPTION_AUDIENCES.forEach(audience => {
+            const item = document.createElement('span');
+            const label = AUDIENCE_LABELS[audience];
+            if (!audiences.includes(audience)) {
+                item.className = 'is-hidden';
+                item.textContent = `${label}: не видит`;
+            } else {
+                const raw = this.optionTextFor(optionDiv, audience);
+                item.classList.toggle('is-variant', raw !== main);
+                item.textContent = `${label}: ${applyTokens(raw, tokenValues(PREVIEW_PILOTS[audience]))}`;
+            }
+            preview.appendChild(item);
+        });
+    }
+
+    // ===================== единое продолжение выбора =====================
+
+    // Ветки, подходящие для продолжения: не главная, не та, где стоит выбор, не ветки ответов этого выбора.
+    continueBranchOptions(conv, choices, current) {
+        const excluded = new Set(['main', conv?.branch_id, ...choices.map(ch => ch.target_branch)].filter(Boolean));
+        const firstLine = branchId => this.state.conversations
+            .filter(c => c.branch_id === branchId)
+            .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0))[0];
+        const rows = this.state.branches
+            .map(b => b.branch_id)
+            .filter(id => (id === current || !excluded.has(id)) && firstLine(id))
+            .map(id => {
+                const text = stripMarkup(firstLine(id).text);
+                return option(id, `${id}: «${text.length > 40 ? `${text.slice(0, 40)}…` : text}»`);
+            });
+        return option('', 'Новая ветка продолжения') + rows.join('');
+    }
+
+    fillContinueFields(conv, choices) {
+        const current = conv?.continue_branch || '';
+        this.el('choice-continue-branch').innerHTML = this.continueBranchOptions(conv, choices, current);
+        selectValue(this.el('choice-continue-branch'), current);
+        this.el('choice-continue-character').innerHTML = option('', 'Говорит: тот же персонаж') +
+            this.state.characters.map(c => option(c.id, `Говорит: ${this.characterName(c)}`)).join('');
+        this.el('choice-continue-enabled').checked = !!current;
+        this.syncContinueFields();
+    }
+
+    syncContinueFields() {
+        const on = this.el('choice-continue-enabled').checked;
+        this.el('choice-continue-fields').hidden = !on;
+        this.el('choice-continue-character').classList.toggle('hidden', this.el('choice-continue-branch').value !== '');
+    }
+
+    // Сохраняет продолжение выбора (или снимает его). Новая ветка создаётся с репликой-заготовкой.
+    async saveContinue(conversationId, hasChoice) {
+        const before = this.state.conversations.find(c => String(c.id) === String(conversationId))?.continue_branch || null;
+        const wanted = hasChoice && this.el('choice-continue-enabled').checked;
+        if (!wanted) {
+            if (before) await api.conversations.setContinue(conversationId, null);
+            return;
+        }
+        let branchId = this.el('choice-continue-branch').value;
+        if (!branchId) {
+            branchId = `cont_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            await api.branches.create({ dialogueId: this.state.currentDialogueId, branchId });
+            await api.conversations.create({
+                dialogueId: this.state.currentDialogueId,
+                branchId,
+                characterId: this.el('choice-continue-character').value || this.el('conversation-character').value,
+                text: '[Общее продолжение — отредактируйте]',
+                sortOrder: 0
+            });
+        }
+        if (branchId !== before) await api.conversations.setContinue(conversationId, branchId);
     }
 
     async saveConversation() {
@@ -840,6 +980,18 @@ export default class DialogueEditor {
             emptyEstateAnswer.querySelector('.option-estate-text').focus();
             return;
         }
+        if (hasChoice) {
+            const options = [...this.el('choice-options-list').querySelectorAll('.choice-option')]
+                .filter(opt => opt.querySelector('.option-text').value.trim());
+            const nobody = options.find(opt => this.optionAudiencesOf(opt).length === 0);
+            if (nobody) {
+                toast('Ответ никому не показывается: отметьте хотя бы одно сословие или удалите ответ', 'error');
+                nobody.querySelector('.option-audience').focus();
+                return;
+            }
+            const left = OPTION_AUDIENCES.filter(a => options.length && !options.some(opt => this.optionAudiencesOf(opt).includes(a)));
+            if (left.length && !confirm(`Для «${left.map(a => AUDIENCE_LABELS[a]).join('», «')}» не остаётся ни одного ответа — терминал покажет им все ответы, чтобы диалог не застрял. Сохранить так?`)) return;
+        }
 
         let sortOrder;
         if (!id) {
@@ -873,6 +1025,7 @@ export default class DialogueEditor {
                 for (const ch of existing) await api.choices.remove(ch.id);
             }
             await this.saveVariants(conversationId);
+            await this.saveContinue(conversationId, hasChoice);
 
             toast('Реплика сохранена', 'success');
             this.closeConversation();
@@ -907,6 +1060,7 @@ export default class DialogueEditor {
                 optionText: q('.option-text').value.trim(),
                 optionTextCavalier: estateText('cavalier'),
                 optionTextExile: estateText('exile'),
+                optionAudiences: this.optionAudiencesOf(opt),
                 targetBranch,
                 isNewBranch: targetBranch === '',
                 // Первая реплика новой ветки — у выбранного персонажа, иначе у того же, кто говорит сейчас.
@@ -929,6 +1083,7 @@ export default class DialogueEditor {
                 optionText: opt.optionText,
                 optionTextCavalier: opt.optionTextCavalier,
                 optionTextExile: opt.optionTextExile,
+                optionAudiences: opt.optionAudiences,
                 sortOrder: opt.sortOrder,
                 relationGlobalCharId: opt.relationGlobalCharId,
                 relationRequireMin: opt.relationRequireMin,
@@ -1323,6 +1478,8 @@ export default class DialogueEditor {
         });
         on('has-choice', 'change', e => this.el('choice-options-container').classList.toggle('hidden', !e.target.checked));
         on('add-choice-option-btn', 'click', () => this.addChoiceOption());
+        on('choice-continue-enabled', 'change', () => this.syncContinueFields());
+        on('choice-continue-branch', 'change', () => this.syncContinueFields());
         on('preview-conversation-voiceline-btn', 'click', () => this.previewSound('conversation-voiceline'));
         on('upload-conversation-voiceline-btn', 'click', () => this.el('upload-conversation-voiceline').click());
         on('upload-conversation-voiceline', 'change', e => this.uploadFile(e, 'voiceline'));

@@ -31,6 +31,16 @@ const config = {
     DEBUG: ALLOWED_DEBUG_TRUTHY.includes(rawDebug),
     // ALLOW_HTTP = 1 разрешает запуск без SSL (только для локальной разработки).
     ALLOW_HTTP: rawAllowHttp === '1' || rawAllowHttp === 'true',
+    // Доверенные IP (через запятую): для них действует повышенный лимит запросов, чтобы чужой
+    // брутфорс с общего/NAT-адреса не блокировал собственный вход владельца. Локальные адреса
+    // (::1, 127.0.0.1, ::ffff:127.0.0.1) доверенны всегда — см. server.js.
+    RATE_LIMIT_TRUSTED_IPS: (process.env.RATE_LIMIT_TRUSTED_IPS || '')
+        .split(',').map(s => s.trim()).filter(Boolean),
+    // Лимит запросов для доверенных IP вместо штатных (10 на вход, 300 на API за 15 минут).
+    RATE_LIMIT_TRUSTED_MAX: parseInt(process.env.RATE_LIMIT_TRUSTED_MAX, 10) || 10000,
+    // Число доверенных прокси перед сервером (например, 1 для nginx). Пусто — прямое подключение,
+    // req.ip = адрес клиента. НЕ включайте без реального прокси: клиент сможет подделать свой IP.
+    TRUST_PROXY: (process.env.TRUST_PROXY || '').trim(),
 
     validate() {
         const errors = [];

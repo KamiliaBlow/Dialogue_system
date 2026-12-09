@@ -2,6 +2,7 @@ import debug, { debugGroup, debugGroupEnd } from './debug.js';
 import { readPortrait, applyPortrait, watchFrame } from './portrait-frame.js';
 import { prepareDialogue } from './pilot-tokens.js';
 import { parseTypingText, punctuationDelay, expandProfile, speedAt } from './typing-text.js';
+import { clickSound } from './ui-sound.js';
 
 let games = null;
 let API_URL = null;
@@ -3392,6 +3393,7 @@ $(document).ready(function() {
     
     // Добавляем обработчик события для выхода
     $('#logout-btn').on('click', async function() {
+        clickSound();
         try {
             await fetch(`${API_URL}/logout`, {
                 method: 'POST',
@@ -3408,12 +3410,14 @@ $(document).ready(function() {
     
     // Добавляем обработчик события для настроек
     $('#settings-btn').on('click', function() {
+        clickSound();
         debug('Settings button clicked');
         showSettingsModal();
     });
-    
+
     // Добавляем обработчик события для досье
     $('#dossier-btn').on('click', function() {
+        clickSound();
         window.location.href = 'pilot_profile.html';
     });
     

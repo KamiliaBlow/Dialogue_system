@@ -3,6 +3,7 @@
 import api from './admin-api.js';
 import AdminUtils from './admin-utils.js';
 import { applyAdminTheme } from '../admin-theme.js';
+import { clickSound } from '../ui-sound.js';
 
 const PAGES = [
     { id: 'panel', href: 'admin.html', label: 'Панель' },
@@ -28,6 +29,7 @@ function renderHeader(header, page, title) {
         link.href = p.href;
         link.textContent = p.label;
         if (p.id === page) link.setAttribute('aria-current', 'page');
+        link.addEventListener('click', clickSound);
         nav.appendChild(link);
     });
 
@@ -36,6 +38,7 @@ function renderHeader(header, page, title) {
     logout.className = 'admin-logout';
     logout.textContent = 'ВЫХОД';
     logout.addEventListener('click', async () => {
+        clickSound();
         try { await api.logout(); } catch (e) { /* сессия уже могла закончиться */ }
         window.location.href = 'login.html';
     });

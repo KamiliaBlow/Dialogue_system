@@ -127,6 +127,7 @@ const api = {
         unlink: data => post('/editor/conversations/unlink', data),
         // Ножницы: type sequential (from/to реплики) или choice (choiceOptionId).
         cut: data => post('/editor/conversations/cut', data),
+        setContinue: (id, continueBranch) => put(`/editor/conversations/${enc(id)}/continue`, { continueBranch }),
         // Вариант реплики для сословия: audience — cavalier | lancer.
         saveVariant: (id, audience, data) => put(`/editor/conversations/${enc(id)}/variants/${enc(audience)}`, data),
         removeVariant: (id, audience) => del(`/editor/conversations/${enc(id)}/variants/${enc(audience)}`)
