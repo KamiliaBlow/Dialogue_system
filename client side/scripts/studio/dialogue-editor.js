@@ -432,7 +432,8 @@ export default class DialogueEditor {
             const data = await api.conversations.cut(edge);
             const messages = {
                 choice: 'Связь ответа обрезана: ответ теперь завершает диалог',
-                continue: 'Единое продолжение снято у выбора: ветка продолжения осталась отдельно'
+                continue: 'Единое продолжение снято у выбора: ветка продолжения осталась отдельно',
+                jump: 'Связь обрезана: реплика больше никуда не ведёт'
             };
             toast(messages[edge.type] || `Связь обрезана: отдельно ${data.moved || 1} реплик(а)`, 'success');
             await this.reload();
@@ -441,11 +442,12 @@ export default class DialogueEditor {
         }
     }
 
+    // Связь к ноде, к которой уже что-то ведёт, сводит ноды в одну: обе ветки идут дальше через неё.
     async createChoiceConnection(fromNode, toNode) {
         if (fromNode.hasChoice) return toast('Нельзя создать связь от реплики с выбором', 'error');
-        if (toNode.hasChoice) return toast('Нельзя создать связь к реплике с выбором', 'error');
         try {
-            await api.conversations.link({ fromConversationId: fromNode.conversationId, toConversationId: toNode.conversationId });
+            const data = await api.conversations.link({ fromConversationId: fromNode.conversationId, toConversationId: toNode.conversationId });
+            if (data?.mode === 'merge') toast('Ноды сведены: обе линии идут дальше через выбранную реплику', 'success');
             await this.reload();
         } catch (error) {
             toast(error.message || 'Ошибка создания связи', 'error');

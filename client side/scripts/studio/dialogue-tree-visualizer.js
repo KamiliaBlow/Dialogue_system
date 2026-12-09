@@ -238,7 +238,49 @@ class DialogueTreeVisualizer {
         
         this.buildSequentialEdges(conversationsByBranch);
         this.buildChoiceEdges();
+        this.buildJumpEdges(conversationsByBranch);
         this.buildContinueEdges(conversationsByBranch);
+    }
+
+    // Переход ветки (сведённые ноды): последняя реплика ветки → первая реплика ветки перехода.
+    nextBranchOf(branchId) {
+        return this.data.branches.find(b => b.branch_id === branchId)?.next_branch || null;
+    }
+
+    buildJumpEdges(conversationsByBranch) {
+        conversationsByBranch.forEach((convs, branchId) => {
+            const next = this.nextBranchOf(branchId);
+            const target = next ? conversationsByBranch.get(next) : null;
+            if (!convs.length || !target?.length) return;
+            const from = convs[convs.length - 1];
+            const fromId = `conv_${from.id}`;
+            const toId = `conv_${target[0].id}`;
+            if (!this.nodes.has(fromId) || !this.nodes.has(toId) || this.nodes.get(fromId).hasChoice) return;
+            this.edges.push({
+                id: `jump_${from.id}_${target[0].id}`,
+                key: `jump:${from.id}:${target[0].id}`,
+                source: fromId,
+                target: toId,
+                type: 'jump'
+            });
+        });
+    }
+
+    // Последняя реплика, до которой доходит ветка с учётом переходов (как её развернёт сервер).
+    branchEnd(branchId, conversationsByBranch) {
+        const seen = new Set();
+        let current = branchId;
+        let last = null;
+        while (current && !seen.has(current)) {
+            seen.add(current);
+            const convs = conversationsByBranch.get(current) || [];
+            if (convs.length) last = convs[convs.length - 1];
+            if (last && this.nodes.get(`conv_${last.id}`)?.hasChoice) break;
+            const next = this.nextBranchOf(current);
+            if (!next || !conversationsByBranch.get(next)?.length) break;
+            current = next;
+        }
+        return last;
     }
 
     // Единое продолжение выбора: конец каждой ветки ответа → первая реплика общей ветки.
@@ -264,7 +306,7 @@ class DialogueTreeVisualizer {
                     addSource(`conv_${conv.id}`, optionLabel(ch));
                     return;
                 }
-                const lastId = `conv_${own[own.length - 1].id}`;
+                const lastId = `conv_${this.branchEnd(ch.target_branch, conversationsByBranch).id}`;
                 if (this.nodes.get(lastId)?.hasChoice) return;
                 addSource(lastId, null);
             });
@@ -510,7 +552,7 @@ class DialogueTreeVisualizer {
 
             const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
             path.setAttribute('d', d);
-            path.setAttribute('class', `tree-edge ${edge.type === 'choice' ? 'choice-edge' : ''} ${edge.type === 'continue' ? 'continue-edge' : ''}`);
+            path.setAttribute('class', `tree-edge ${edge.type === 'choice' ? 'choice-edge' : ''} ${edge.type === 'continue' ? 'continue-edge' : ''} ${edge.type === 'jump' ? 'jump-edge' : ''}`);
             path.setAttribute('data-edge-id', edge.id);
             path.setAttribute('marker-end', edge.type === 'choice' ? 'url(#arrowhead-choice)' : 'url(#arrowhead)');
             path.setAttribute('stroke-width', 2 * zoom);
@@ -767,10 +809,7 @@ class DialogueTreeVisualizer {
                 this.cancelConnecting();
                 return;
             }
-            if (nodeData.hasChoice) {
-                this.cancelConnecting();
-                return;
-            }
+            // К реплике с выбором вести можно: несколько линий сходятся к одному вопросу.
             this.createConnection(this.state.connectingFrom, nodeData.id);
             this.cancelConnecting();
             return;

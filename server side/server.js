@@ -17,7 +17,7 @@ const securityLog = require('./utils/securityLog');
 const { requireAuth, requireAdmin } = require('./middleware/auth');
 const { Validator, validateBody } = require('./utils/validator');
 const { BASE_FRAME_WIDTH: PORTRAIT_BASE_WIDTH, portraitForClient } = require('./utils/portrait');
-const { audiencesForClient, expandContinuations } = require('./utils/dialogueFlow');
+const { audiencesForClient, expandContinuations, expandJumps, jumpsFromBranches } = require('./utils/dialogueFlow');
 
 // Темы терминала. green = GMS, yellow = IPS-N, ktb = КТБ, horus = HORUS, ssc = Smith-Shimano Corpro,
 // ha = Harrison Armory.
@@ -856,6 +856,13 @@ tables.forEach(sql => db.run(sql));
     db.run(`ALTER TABLE choice_options ADD COLUMN option_audiences TEXT NOT NULL DEFAULT ''`, (err) => {
         if (err && !err.message.includes('duplicate column')) {
             Logger.error('Migration error (option_audiences):', err.message);
+        }
+    });
+
+    // Переход ветки: после последней реплики диалог идёт в другую ветку (сведённые в одну ноды).
+    db.run(`ALTER TABLE conversation_branches ADD COLUMN next_branch TEXT DEFAULT NULL`, (err) => {
+        if (err && !err.message.includes('duplicate column')) {
+            Logger.error('Migration error (next_branch):', err.message);
         }
     });
 
@@ -2233,7 +2240,12 @@ app.get('/api/dialogue/:frequency', requireAuth, (req, res) => {
                             db.all(`SELECT * FROM conversation_variants WHERE conversation_id IN (${convIds.map(() => '?').join(',')})`,
                                 convIds, (err, variants) => {
                                 if (err) return res.status(500).json({ message: 'Ошибка' });
-                                res.json(formatDialogueForClient(dialogue, characters, conversations, choices, globalCharMap, relMap, variants));
+                                db.all('SELECT branch_id, next_branch FROM conversation_branches WHERE dialogue_id = ? AND next_branch IS NOT NULL',
+                                    [dialogueId], (err, branchRows) => {
+                                    if (err) return res.status(500).json({ message: 'Ошибка' });
+                                    res.json(formatDialogueForClient(dialogue, characters, conversations, choices, globalCharMap, relMap, variants,
+                                        jumpsFromBranches(branchRows)));
+                                });
                             });
                         });
                     });
@@ -2329,7 +2341,7 @@ function parseTypingProfile(raw) {
     }
 }
 
-function formatDialogueForClient(dialogue, characters, conversations, choices, globalCharMap = {}, relMap = {}, variants = []) {
+function formatDialogueForClient(dialogue, characters, conversations, choices, globalCharMap = {}, relMap = {}, variants = [], jumps = {}) {
     const result = {
         characters: characters.map(c => ({
             name: c.gc_name || c.name || 'Неизвестный',
@@ -2451,7 +2463,7 @@ function formatDialogueForClient(dialogue, characters, conversations, choices, g
         }
     });
     
-    return expandContinuations(result);
+    return expandContinuations(expandJumps(result, jumps, mainBranchKey));
 }
 
 // Получить список всех частот

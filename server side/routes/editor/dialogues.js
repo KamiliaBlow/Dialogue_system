@@ -3,7 +3,7 @@ const express = require('express');
 const Logger = require('../../utils/logger');
 const { sanitizeAssetPath } = require('./shared');
 const { portraitForClient } = require('../../utils/portrait');
-const { normalizeAudiences, audiencesForClient, expandContinuations } = require('../../utils/dialogueFlow');
+const { normalizeAudiences, audiencesForClient, expandContinuations, expandJumps, jumpsFromBranches } = require('../../utils/dialogueFlow');
 
 module.exports = (db, upload) => {
     const router = express.Router();
@@ -553,12 +553,24 @@ router.post('/conversations', (req, res) => {
             });
     });
 
-    // Создать sequential связь между репликами
-    // Создать связь A → B (протягивание связи в студии).
-    // B и все реплики после неё в её ветке переезжают в конец ветки A — так отрезанное ножницами
-    // дерево пришивается обратно целиком. Нельзя: если у A уже есть следующая реплика или выбор,
-    // если B — начало ветки ответа, и если связь замкнёт цикл.
-    router.post('/conversations/link', (req, res) => {
+    // Создать связь A → B (протягивание связи в студии). A — последняя реплика своей ветки, без выбора
+    // и без перехода дальше. Два режима:
+    //  - B — начало отдельного дерева (к ней ничего не ведёт): B и всё после неё переезжают в конец
+    //    ветки A — так отрезанное ножницами дерево пришивается обратно целиком (как раньше);
+    //  - к B уже что-то ведёт (предыдущая реплика, ответ, продолжение, переход): ноды сводятся в одну.
+    //    Ветка A получает переход к B (conversation_branches.next_branch). Если B стоит в середине ветки,
+    //    B и всё после неё выносятся в свою ветку merge_*, а прежняя часть ветки переходит к ней.
+    // Нельзя: связь к началу диалога и связь, которая замкнёт диалог в круг.
+    const dbAll = (sql, params = []) => new Promise((resolve, reject) => db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows))));
+    const dbRun = (sql, params = []) => new Promise((resolve, reject) => db.run(sql, params, function(err) { return err ? reject(err) : resolve(this); }));
+    const setNextBranch = (dialogueId, branchId, nextBranch) => dbRun(
+        `INSERT INTO conversation_branches (dialogue_id, branch_id, next_branch) VALUES (?, ?, ?)
+         ON CONFLICT(dialogue_id, branch_id) DO UPDATE SET next_branch = excluded.next_branch`,
+        [dialogueId, branchId, nextBranch]);
+
+    class LinkError extends Error {}
+
+    router.post('/conversations/link', async (req, res) => {
         const { fromConversationId, toConversationId } = req.body;
         if (!fromConversationId || !toConversationId) {
             return res.status(400).json({ message: 'fromConversationId и toConversationId обязательны' });
@@ -566,58 +578,98 @@ router.post('/conversations', (req, res) => {
         if (String(fromConversationId) === String(toConversationId)) {
             return res.status(400).json({ message: 'Нельзя связать реплику саму с собой' });
         }
-        db.all('SELECT * FROM conversations WHERE id IN (?, ?)', [fromConversationId, toConversationId], (err, rows) => {
-            if (err) return res.status(500).json({ message: 'Ошибка получения реплик' });
-            const from = rows.find(r => String(r.id) === String(fromConversationId));
-            const to = rows.find(r => String(r.id) === String(toConversationId));
+        let inTransaction = false;
+        try {
+            const pair = await dbAll('SELECT * FROM conversations WHERE id IN (?, ?)', [fromConversationId, toConversationId]);
+            const from = pair.find(r => String(r.id) === String(fromConversationId));
+            const to = pair.find(r => String(r.id) === String(toConversationId));
             if (!from || !to) return res.status(404).json({ message: 'Реплика не найдена' });
+            if (from.dialogue_id !== to.dialogue_id) throw new LinkError('Реплики из разных диалогов');
+            const dialogueId = from.dialogue_id;
 
-            db.get('SELECT id FROM choice_options WHERE conversation_id = ? LIMIT 1', [from.id], (err, fromChoice) => {
-                if (err) return res.status(500).json({ message: 'Ошибка проверки выбора' });
-                if (fromChoice) return res.status(400).json({ message: 'У исходной реплики есть выбор: она ведёт в ветки ответов' });
+            const convs = await dbAll('SELECT id, branch_id, sort_order, continue_branch FROM conversations WHERE dialogue_id = ? ORDER BY sort_order, id', [dialogueId]);
+            const convIds = convs.map(c => c.id);
+            const choices = convIds.length
+                ? await dbAll(`SELECT conversation_id, target_branch FROM choice_options WHERE conversation_id IN (${convIds.map(() => '?').join(',')})`, convIds)
+                : [];
+            const branchRows = await dbAll('SELECT branch_id, next_branch FROM conversation_branches WHERE dialogue_id = ?', [dialogueId]);
+            const nextOf = new Map(branchRows.filter(b => b.next_branch).map(b => [b.branch_id, b.next_branch]));
+            const inBranch = branchId => convs.filter(c => c.branch_id === branchId);
 
-                db.get('SELECT id FROM conversations WHERE dialogue_id = ? AND branch_id = ? AND sort_order > ? LIMIT 1',
-                    [from.dialogue_id, from.branch_id, from.sort_order], (err, next) => {
-                    if (err) return res.status(500).json({ message: 'Ошибка получения реплик' });
-                    if (next) return res.status(400).json({ message: 'У реплики уже есть следующая. Сначала обрежьте ту связь ножницами' });
+            if (choices.some(ch => ch.conversation_id === from.id)) throw new LinkError('У исходной реплики есть выбор: она ведёт в ветки ответов');
+            if (inBranch(from.branch_id).some(c => c.sort_order > from.sort_order)) {
+                throw new LinkError('У реплики уже есть следующая. Сначала обрежьте ту связь ножницами');
+            }
+            if (nextOf.has(from.branch_id)) throw new LinkError('Реплика уже ведёт дальше. Сначала обрежьте ту связь ножницами');
 
-                    db.all(`SELECT id, sort_order FROM conversations WHERE dialogue_id = ? AND branch_id = ? AND sort_order >= ?
-                            ORDER BY sort_order, id`, [to.dialogue_id, to.branch_id, to.sort_order], (err, tail) => {
-                        if (err) return res.status(500).json({ message: 'Ошибка получения реплик' });
-                        if (tail.some(t => t.id === from.id)) {
-                            return res.status(400).json({ message: 'Связь замкнёт диалог в круг' });
-                        }
-                        db.get(`SELECT COUNT(*) AS n FROM conversations WHERE dialogue_id = ? AND branch_id = ? AND sort_order < ?`,
-                            [to.dialogue_id, to.branch_id, to.sort_order], (err, before) => {
-                            if (err) return res.status(500).json({ message: 'Ошибка получения реплик' });
-                            const isBranchStart = before.n === 0;
-                            db.get('SELECT id FROM choice_options WHERE target_branch = ? AND target_branch != ? LIMIT 1',
-                                [to.branch_id, 'main'], (err, choiceInto) => {
-                                if (err) return res.status(500).json({ message: 'Ошибка проверки выбора' });
-                                if (isBranchStart && choiceInto) {
-                                    return res.status(400).json({ message: 'Реплика — начало ветки ответа. Сначала обрежьте связь ответа ножницами' });
-                                }
-                                if (isBranchStart && to.branch_id === 'main') {
-                                    return res.status(400).json({ message: 'Это начало диалога — к нему нельзя присоединить' });
-                                }
-                                db.serialize(() => {
-                                    db.run('BEGIN TRANSACTION');
-                                    tail.forEach((t, i) => db.run('UPDATE conversations SET branch_id = ?, sort_order = ? WHERE id = ?',
-                                        [from.branch_id, from.sort_order + 1 + i, t.id]));
-                                    db.run('COMMIT', (err) => {
-                                        if (err) {
-                                            db.run('ROLLBACK');
-                                            return res.status(500).json({ message: 'Ошибка создания связи' });
-                                        }
-                                        res.json({ message: 'Связь создана', moved: tail.length });
-                                    });
-                                });
-                            });
-                        });
-                    });
+            const toBranch = inBranch(to.branch_id);
+            const isBranchStart = !toBranch.some(c => c.sort_order < to.sort_order);
+            if (isBranchStart && to.branch_id === 'main') throw new LinkError('Это начало диалога — к нему нельзя присоединить');
+
+            // Замкнёт ли связь круг: можно ли из ветки B (дальше по диалогу) добраться до ветки A.
+            const reachable = new Set();
+            const queue = [to.branch_id];
+            while (queue.length) {
+                const b = queue.shift();
+                if (!b || reachable.has(b)) continue;
+                reachable.add(b);
+                if (nextOf.has(b)) queue.push(nextOf.get(b));
+                inBranch(b).forEach(c => {
+                    if (c.continue_branch) queue.push(c.continue_branch);
+                    choices.filter(ch => ch.conversation_id === c.id).forEach(ch => queue.push(ch.target_branch));
                 });
-            });
-        });
+            }
+            if (reachable.has(from.branch_id)) throw new LinkError('Связь замкнёт диалог в круг');
+
+            const hasIncoming = !isBranchStart
+                || choices.some(ch => ch.target_branch === to.branch_id)
+                || convs.some(c => c.continue_branch === to.branch_id)
+                || [...nextOf.values()].includes(to.branch_id);
+            const tail = toBranch.filter(c => c.sort_order >= to.sort_order);
+
+            await dbRun('BEGIN TRANSACTION');
+            inTransaction = true;
+            let mode;
+            if (!hasIncoming) {
+                // Отдельное дерево пришивается в конец ветки A; его переход дальше (если был) — тоже.
+                mode = 'move';
+                for (const [i, t] of tail.entries()) {
+                    await dbRun('UPDATE conversations SET branch_id = ?, sort_order = ? WHERE id = ?', [from.branch_id, from.sort_order + 1 + i, t.id]);
+                }
+                if (nextOf.has(to.branch_id)) {
+                    await setNextBranch(dialogueId, from.branch_id, nextOf.get(to.branch_id));
+                    await setNextBranch(dialogueId, to.branch_id, null);
+                }
+            } else {
+                mode = 'merge';
+                let target = to.branch_id;
+                if (!isBranchStart) {
+                    // B в середине ветки: выносим B и хвост в свою ветку, прежняя часть переходит к ней.
+                    target = `merge_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                    const prev = toBranch.filter(c => c.sort_order < to.sort_order).pop();
+                    await dbRun('INSERT INTO conversation_branches (dialogue_id, branch_id, next_branch) VALUES (?, ?, ?)',
+                        [dialogueId, target, nextOf.get(to.branch_id) || null]);
+                    for (const [i, t] of tail.entries()) {
+                        await dbRun('UPDATE conversations SET branch_id = ?, sort_order = ? WHERE id = ?', [target, i, t.id]);
+                    }
+                    await setNextBranch(dialogueId, to.branch_id, target);
+                    // Перемычки бывшей связи prev → B переносятся на связь-переход.
+                    if (prev) {
+                        await dbRun('UPDATE dialogue_edge_points SET edge_key = ? WHERE dialogue_id = ? AND edge_key = ?',
+                            [`jump:${prev.id}:${to.id}`, dialogueId, `seq:${prev.id}:${to.id}`]);
+                    }
+                }
+                await setNextBranch(dialogueId, from.branch_id, target);
+            }
+            await dbRun('COMMIT');
+            inTransaction = false;
+            res.json({ message: mode === 'merge' ? 'Ноды сведены в одну' : 'Связь создана', mode, moved: mode === 'move' ? tail.length : 0 });
+        } catch (error) {
+            if (inTransaction) db.run('ROLLBACK');
+            if (error instanceof LinkError) return res.status(400).json({ message: error.message });
+            Logger.error('Link error:', error.message);
+            res.status(500).json({ message: 'Ошибка создания связи' });
+        }
     });
 
     // Сдвинуть sort_order реплик в ветке (для вставки перед)
@@ -654,7 +706,7 @@ router.post('/conversations', (req, res) => {
     // Перемычки линии связи (студия): пустой список — линия снова идёт напрямую.
     router.put('/dialogues/:id/edge-points', (req, res) => {
         const { edgeKey, points } = req.body;
-        if (typeof edgeKey !== 'string' || !/^(seq:\d+:\d+|choice:\d+|cont:\d+:\d+)$/.test(edgeKey)) {
+        if (typeof edgeKey !== 'string' || !/^(seq:\d+:\d+|choice:\d+|cont:\d+:\d+|jump:\d+:\d+)$/.test(edgeKey)) {
             return res.status(400).json({ message: 'Неизвестная связь' });
         }
         if (!Array.isArray(points) || points.length > 30) return res.status(400).json({ message: 'Некорректные точки' });
@@ -700,6 +752,23 @@ router.post('/conversations', (req, res) => {
             });
         }
 
+        // Переход ветки (сведённые ноды): ветка A больше никуда не ведёт, ветка B остаётся как есть.
+        if (type === 'jump') {
+            if (!fromConversationId) return res.status(400).json({ message: 'fromConversationId обязателен' });
+            return db.get('SELECT dialogue_id, branch_id FROM conversations WHERE id = ?', [fromConversationId], (err, from) => {
+                if (err) return res.status(500).json({ message: 'Ошибка получения реплики' });
+                if (!from) return res.status(404).json({ message: 'Реплика не найдена' });
+                db.run('UPDATE conversation_branches SET next_branch = NULL WHERE dialogue_id = ? AND branch_id = ?', [from.dialogue_id, from.branch_id], (err) => {
+                    if (err) return res.status(500).json({ message: 'Ошибка обрезки связи' });
+                    if (toConversationId) {
+                        db.run('DELETE FROM dialogue_edge_points WHERE dialogue_id = ? AND edge_key = ?',
+                            [from.dialogue_id, `jump:${fromConversationId}:${toConversationId}`]);
+                    }
+                    res.json({ message: 'Связь-переход обрезана' });
+                });
+            });
+        }
+
         if (type !== 'sequential' || !fromConversationId || !toConversationId) {
             return res.status(400).json({ message: 'Неизвестная связь' });
         }
@@ -720,7 +789,11 @@ router.post('/conversations', (req, res) => {
                 const detachedBranch = `detached_${Date.now()}`;
                 db.serialize(() => {
                     db.run('BEGIN TRANSACTION');
-                    db.run('INSERT INTO conversation_branches (dialogue_id, branch_id) VALUES (?, ?)', [to.dialogue_id, detachedBranch]);
+                    // Конец ветки уходит в отрезанную часть — вместе с переходом дальше, если он был.
+                    db.run(`INSERT INTO conversation_branches (dialogue_id, branch_id, next_branch)
+                            SELECT ?, ?, (SELECT next_branch FROM conversation_branches WHERE dialogue_id = ? AND branch_id = ?)`,
+                        [to.dialogue_id, detachedBranch, to.dialogue_id, to.branch_id]);
+                    db.run('UPDATE conversation_branches SET next_branch = NULL WHERE dialogue_id = ? AND branch_id = ?', [to.dialogue_id, to.branch_id]);
                     db.run('DELETE FROM dialogue_edge_points WHERE dialogue_id = ? AND edge_key = ?', [to.dialogue_id, `seq:${from.id}:${to.id}`]);
                     tailIds.forEach((id, i) => db.run('UPDATE conversations SET branch_id = ?, sort_order = ? WHERE id = ?', [detachedBranch, i, id]));
                     db.run('COMMIT', (err) => {
@@ -874,7 +947,11 @@ router.post('/conversations', (req, res) => {
                         db.all(`SELECT * FROM conversation_variants WHERE conversation_id IN (${convIds.map(() => '?').join(',')})`,
                             convIds, (err, variants) => {
                             if (err) return res.status(500).json({ message: 'Ошибка' });
-                            res.json(formatDialogueExport(dialogue, characters, conversations, choices, variants));
+                            db.all('SELECT branch_id, next_branch FROM conversation_branches WHERE dialogue_id = ? AND next_branch IS NOT NULL',
+                                [dialogueId], (err, branchRows) => {
+                                if (err) return res.status(500).json({ message: 'Ошибка' });
+                                res.json(formatDialogueExport(dialogue, characters, conversations, choices, variants, jumpsFromBranches(branchRows)));
+                            });
                         });
                     });
                 });
@@ -884,7 +961,7 @@ router.post('/conversations', (req, res) => {
 
     // Экспорт диалога в формате терминала (как /api/dialogue/:frequency, без отношений игрока):
     // портреты персонажей, варианты реплик для сословий и тексты ответов для сословий.
-    function formatDialogueExport(dialogue, characters, conversations, choices, variants = []) {
+    function formatDialogueExport(dialogue, characters, conversations, choices, variants = [], jumps = {}) {
         const result = {
             frequency: dialogue.frequency,
             characters: characters.map(c => ({
@@ -992,7 +1069,7 @@ router.post('/conversations', (req, res) => {
             }
         });
         
-        return expandContinuations(result);
+        return expandContinuations(expandJumps(result, jumps, 'main'));
     }
 
     // ==================== ГЕНЕРАЦИЯ ID ====================

@@ -9,6 +9,10 @@
 //    разворачивается здесь: ответу достаётся составная ветка «свои реплики + общее продолжение».
 //    Ответ без своей ветки ведёт сразу в продолжение; ветка, которая сама кончается выбором,
 //    продолжение не получает (у её выбора — своё).
+//
+// 3. Переход ветки (conversation_branches.next_branch): после последней реплики ветка идёт дальше
+//    в другую ветку. Так несколько нод сводятся в одну (связь в студии к ноде, у которой уже есть
+//    родитель). Разворачивается тоже здесь: ветка = свои реплики + реплики ветки перехода (по цепочке).
 
 const OPTION_AUDIENCES = ['cavalier', 'exile', 'lancer'];
 
@@ -61,4 +65,41 @@ function expandContinuations(result) {
     return result;
 }
 
-module.exports = { OPTION_AUDIENCES, normalizeAudiences, audiencesForClient, expandContinuations };
+// jumps — { branchId: nextBranchId }, mainKey — ветка, лежащая в result.conversations.
+// Ветка, которая кончается выбором, перехода не получает; цикл обрывается на повторе.
+function expandJumps(result, jumps, mainKey = 'main') {
+    if (!jumps || Object.keys(jumps).length === 0) return result;
+    const own = key => (key === mainKey ? result.conversations
+        : (result[key] && Array.isArray(result[key].responses) ? result[key].responses : null));
+    const memo = new Map();
+    const full = (key, stack) => {
+        if (memo.has(key)) return memo.get(key);
+        const lines = own(key) || [];
+        const next = jumps[key];
+        const last = lines[lines.length - 1];
+        let out = lines;
+        if (next && next !== key && !stack.has(next) && own(next) && !(last && last.hasChoice)) {
+            stack.add(key);
+            out = [...lines, ...full(next, stack)];
+            stack.delete(key);
+        }
+        memo.set(key, out);
+        return out;
+    };
+    const keys = [mainKey, ...Object.keys(result).filter(k => k !== 'conversations' && own(k))];
+    const resolved = keys.filter(k => own(k)).map(k => [k, full(k, new Set())]);
+    resolved.forEach(([key, lines]) => {
+        if (key === mainKey) result.conversations = lines;
+        else result[key] = { ...result[key], responses: lines };
+    });
+    return result;
+}
+
+// Строки conversation_branches → { branchId: nextBranchId }.
+function jumpsFromBranches(rows) {
+    const map = {};
+    (rows || []).forEach(r => { if (r.next_branch) map[r.branch_id] = r.next_branch; });
+    return map;
+}
+
+module.exports = { OPTION_AUDIENCES, normalizeAudiences, audiencesForClient, expandContinuations, expandJumps, jumpsFromBranches };
