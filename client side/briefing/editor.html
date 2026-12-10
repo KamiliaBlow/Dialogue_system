@@ -85,6 +85,12 @@ select.in option{background:#15171a}
 .bio span{font:400 11px/1.2 var(--sans);color:var(--ink2)}
 .bio.on{border-color:var(--ink)}
 .bio.on span{color:var(--ink)}
+.stl{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;margin-bottom:10px}
+.stl button{background:none;border:1px solid var(--ink4);padding:6px 2px 5px;cursor:pointer;color:var(--ink2);display:flex;flex-direction:column;align-items:center;gap:3px;font:400 10.5px/1.15 var(--sans)}
+.stl button svg{width:24px;height:24px}
+.stl button.on{border-color:var(--ink);color:var(--ink);background:rgba(223,226,216,.06)}
+details.gen{margin-top:4px}
+details.gen summary{cursor:pointer;font:500 10.5px var(--mono);letter-spacing:.08em;color:var(--ink2);text-transform:uppercase;padding:4px 0}
 .tools{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:12px}
 .tools .btn{padding:8px 4px;font-size:11.5px;letter-spacing:.02em;overflow:hidden;text-overflow:ellipsis}
 #leftBody .btn,#insp .btn{white-space:normal}
@@ -143,6 +149,9 @@ select.in option{background:#15171a}
 .hdl.sel{width:16px;height:16px;margin:-8px 0 0 -8px;background:var(--ink);box-shadow:0 0 0 4px rgba(223,226,216,.16)}
 .hdl.sel.hostile,.hdl.sel.target{background:var(--hot)}
 .hdl.dim{opacity:.35}
+.hdl.auto{width:8px;height:8px;margin:-4px 0 0 -4px;border-width:1px;opacity:.55}
+.hdl.auto.sel{width:14px;height:14px;margin:-7px 0 0 -7px;opacity:1}
+#vp.picking canvas{cursor:crosshair}
 .wph{position:absolute;left:0;top:0;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;border:1px solid var(--ink);background:rgba(9,10,11,.8);
   font:500 9.5px/16px var(--mono);text-align:center;cursor:grab}
 #vpTop{position:absolute;left:12px;top:10px;right:12px;display:flex;gap:8px;align-items:center;pointer-events:none;flex-wrap:wrap}
@@ -249,6 +258,7 @@ select.in option{background:#15171a}
 @media (max-width:1180px){ #app{grid-template-columns:250px minmax(0,1fr) 300px} #docTitle{display:none} }
 </style>
 <script src="core.js"></script>
+<script src="citygen.js"></script>
 <script src="voice.js"></script>
 <script src="planet.js"></script>
 <script type="importmap">
@@ -318,6 +328,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import * as Remote from './remote.js';
 
 const Core = window.BriefingCore(THREE);
+const CityGen = window.BriefingCityGen(Core);
 Core.setAssetResolver(Remote.assetUrl);
 const qs = new URLSearchParams(location.search);
 const BID = Number(qs.get('id')) || null;     // брифинг с сервера системы; без id — офлайн-режим (localStorage + IndexedDB)
@@ -378,6 +389,7 @@ let mode = 'select';                 // select | brush | place | path
 let placeType = null, ghostObj = null, ghostDirty = false, pathFor = null;
 let viewAll = false;
 let leftTab = 'terrain', catFilter = 'all', search = '';
+let pickCenter = false;               // следующий клик по карте задаёт центр района застройки
 const brush = { tool:'raise', radius:18, strength:.5 };
 const BRUSHES = [['raise', 'Поднять'], ['lower', 'Опустить'], ['smooth', 'Сгладить'], ['flatten', 'Выровнять'], ['rough', 'Шероховатость']];
 const roughN = Core.makeNoise(4242);
@@ -427,7 +439,7 @@ async function pushServer(data, force = false) {
 }
 addEventListener('beforeunload', e => { if (SERVER && (dirty || inflight)) { save(); e.preventDefault(); e.returnValue = ''; } });
 const undoS = [], redoS = [];
-function snap() { const { data, ...terrain } = sc.terrain; return { json:JSON.stringify({ meta:sc.meta, terrain, objects:sc.objects, steps:sc.steps, contract:sc.contract, cast:sc.cast, planet:sc.planet, sound:sc.sound }), h:hf.base.slice(), sel }; }
+function snap() { const { data, ...terrain } = sc.terrain; return { json:JSON.stringify({ meta:sc.meta, terrain, objects:sc.objects, steps:sc.steps, contract:sc.contract, cast:sc.cast, planet:sc.planet, sound:sc.sound, city:sc.city }), h:hf.base.slice(), sel }; }
 function pushUndo() { undoS.push(snap()); if (undoS.length > 80) undoS.shift(); redoS.length = 0; updUndo(); }
 function restore(s) {
   sc = Core.normalize(JSON.parse(s.json)); hf.base.set(s.h); hf.compose(sc.objects);
@@ -544,7 +556,7 @@ addEventListener('pointermove', ev => {
 addEventListener('pointerup', () => { if (gzDrag) { gzDrag = null; renderInspector(); } });
 
 function rebuildWorld(terrainToo) {
-  if (terrainToo) { world.terrain.sync(); buildBoundary(); }
+  if (terrainToo) { world.terrain.sync(); buildBoundary(); updCityRing(); }
   world.setSteps(sc.steps); world.rebuildAll(sc.objects); markers.sync(world); syncHandles();
 }
 
@@ -569,6 +581,7 @@ canvas.addEventListener('pointerdown', ev => {
   controls.mouseButtons.LEFT = ev.altKey ? THREE.MOUSE.ROTATE : null;
   if (ev.button !== 0 || ev.altKey) return;
   const p = pick(ev); cursorPt = p;
+  if (pickCenter) { setPickCenter(false); if (p) { pushUndo(); const C = cityCfg(); C.x = r1(p.x); C.z = r1(p.z); genCity(); renderLeft(); } return; }
   if (mode === 'brush') { if (p) { pushUndo(); painting = true; brushTarget = hf.sample(p.x, p.z); } }
   else if (mode === 'place') { if (p) placeAt(p, ev.shiftKey); }
   else if (mode === 'path') { if (p) addPathPoint(p); }
@@ -634,7 +647,7 @@ function syncHandles() {
   for (const o of sc.objects) { let d = HD.map.get(o.id);
     if (!d) { d = h('div', { class:'hdl' }); d.addEventListener('pointerdown', ev => handleDown(ev, o.id, -1)); d.addEventListener('dblclick', () => { const x = findObj(o.id); if (x) focusObj(x); });
       box.append(d); HD.map.set(o.id, d); }
-    d.className = 'hdl ' + o.side + (sel && sel.k === 'obj' && sel.id === o.id ? ' sel' : ''); d.title = o.name; }
+    d.className = 'hdl ' + o.side + (o.auto ? ' auto' : '') + (sel && sel.k === 'obj' && sel.id === o.id ? ' sel' : ''); d.title = o.name; }
   for (const [id, d] of HD.map) if (!findObj(id)) { d.remove(); HD.map.delete(id); }
   HD.wps.forEach(w => w.remove()); HD.wps = [];
   const o = selObj(), pts = o && pathPoints(o);
@@ -721,6 +734,7 @@ function renderLeft() {
   b.replaceChildren(...({ terrain:tabTerrain, catalog:tabCatalog, scene:tabScene, mission:tabMission, sound:tabSound }[leftTab])());
   b.scrollTop = top;
   const pc = $('plPrev'); if (pc) { plPrev = PlanetLib.preview(pc); planetPreviewSet(); }
+  updCityRing();
 }
 
 const thumbCache = new Map();
@@ -745,6 +759,55 @@ function addRandomPath(type) {
   sc.objects.push(o); hf.compose(sc.objects); rebuildWorld(true); sel = { k:'obj', id:o.id }; renderAll(); markDirty();
   toast((type === 'river' ? 'Река' : 'Русло') + ' добавлено — точки можно тащить');
 }
+/* ---------- застройка: генератор районов (citygen.js) ----------
+   Дома и дороги — обычные объекты с auto:'city'. Перегенерация заменяет только их; «Выравнивание» района
+   встаёт в начало списка, чтобы реки и озёра прорезались уже по выровненной земле. */
+function cityCfg() { if (!sc.city) { const t = CityGen.TYPES.city; sc.city = { type:'city', seed:Math.floor(Math.random() * 99999), x:0, z:0, radius:t.radius, density:t.density }; } return sc.city; }
+const hasCity = () => sc.objects.some(o => o.auto === 'city');
+function genCity() {
+  const C = cityCfg(), rest = sc.objects.filter(o => o.auto !== 'city');
+  hf.compose(rest);                                    // генератор смотрит на землю без прошлой застройки
+  const r = CityGen.generate(C.type, { seed:C.seed, x:C.x, z:C.z, radius:C.radius, density:C.density, hf, objects:rest });
+  sc.objects = [...r.objects.filter(o => o.type === 'level'), ...rest, ...r.objects.filter(o => o.type !== 'level')];
+  if (sel && sel.k === 'obj' && !findObj(sel.id)) sel = null;
+  hf.compose(sc.objects); rebuildWorld(true); markDirty(); renderInspector(); if (leftTab === 'scene') renderLeft();
+  toast(`${CityGen.TYPES[r.info.type].name}: зданий ${r.info.buildings}, дорог ${r.info.roads}` + (r.info.harbor ? ' · воды рядом нет — вырыта гавань' : ''));
+  return r;
+}
+function clearCity() {
+  pushUndo(); sc.objects = sc.objects.filter(o => o.auto !== 'city'); if (sel && sel.k === 'obj' && !findObj(sel.id)) sel = null;
+  hf.compose(sc.objects); rebuildWorld(true); markDirty(); renderLeft(); renderInspector(); toast('Застройка убрана');
+}
+let cityT = 0;
+function cityLater() { clearTimeout(cityT); updCityRing(); cityT = setTimeout(() => { if (hasCity()) genCity(); }, 260); }
+function setPickCenter(on) { pickCenter = on; vp.classList.toggle('picking', on); $('vpHint').textContent = on ? 'ЛКМ по карте — центр района застройки · Esc — отмена' : HINTS[mode]; }
+let cityRing = null;                                   // граница района во вкладке «Рельеф»
+function updCityRing() {
+  if (cityRing) { scene.remove(cityRing); cityRing.geometry.dispose(); cityRing.material.dispose(); cityRing = null; }
+  const C = sc.city; if (!C || leftTab !== 'terrain') return;
+  const m = Core.dashMat(ACC, world.time, { dash:3, gap:.5, speed:2 }); m.uniforms.uOp.value = .55;
+  cityRing = new THREE.Line(Core.lineGeo(world.loopPts(C.x, C.z, C.radius, 160, 1.5)), m); scene.add(cityRing);
+}
+function citySection() {
+  const C = cityCfg(), T = CityGen.TYPES, n = sc.objects.filter(o => o.auto === 'city').length;
+  return Sec('Застройка',
+    h('div', { class:'stl' }, Object.entries(T).map(([id, t]) => h('button', { class:C.type === id ? 'on' : null, title:t.desc,
+      onclick:() => { pushUndo(); const prev = T[C.type] || t; if (C.radius === prev.radius) C.radius = t.radius; if (C.density === prev.density) C.density = t.density;
+        C.type = id; genCity(); renderLeft(); } }, svgIcon(CATALOG[t.icon].icon), t.name))),
+    h('div', { class:'hint' }, T[C.type].desc),
+    F('Зерно — другой вариант того же района', h('div', { class:'rg' }, inNum(() => C.seed, v => { C.seed = Math.round(v); markDirty(); cityLater(); }, { step:1 }),
+      h('button', { class:'btn', title:'Случайное зерно', onclick:() => { pushUndo(); C.seed = Math.floor(Math.random() * 99999); genCity(); renderLeft(); } }, '⚄ Случайное'))),
+    F('Размер района', inRange(() => C.radius, v => { C.radius = v; markDirty(); cityLater(); }, { min:20, max:120, fmt:fmtR })),
+    F('Плотность застройки', inRange(() => C.density, v => { C.density = v; markDirty(); cityLater(); }, { min:.2, max:1, step:.05, fmt:v => Math.round(v * 100) + '%' })),
+    h('div', { class:'two' }, F('Центр · X', inNum(() => C.x, v => { C.x = v; markDirty(); cityLater(); })), F('Центр · Z', inNum(() => C.z, v => { C.z = v; markDirty(); cityLater(); }))),
+    h('div', { class:'bar' },
+      h('button', { class:'btn' + (pickCenter ? ' on' : ''), onclick:() => { if (pickCenter) setPickCenter(false); else { setMode('select'); setPickCenter(true); } renderLeft(); } }, pickCenter ? '… кликните по карте' : '⌖ Центр на карте'),
+      h('button', { class:'btn', onclick:() => { pushUndo(); C.x = 0; C.z = 0; if (hasCity()) genCity(); renderLeft(); } }, 'В центр карты')),
+    h('div', { class:'bar' },
+      h('button', { class:'btn pri', onclick:() => { pushUndo(); genCity(); renderLeft(); } }, n ? '↻ Перегенерировать' : 'Сгенерировать район'),
+      n ? h('button', { class:'btn hot', onclick:clearCity }, 'Убрать застройку') : null),
+    h('div', { class:'hint' }, (n ? `На карте ${n} сгенерированных объектов. ` : '') + 'Дома, дороги, причалы и стены — обычные объекты: их можно двигать, править и удалять. Перегенерация заменяет только сгенерированное, ручные объекты остаются, и застройка их обходит. Кнопка «Закрепить» в инспекторе выводит объект из-под перегенерации. Порт сам ищет ближайшую реку или озеро.'));
+}
 function tabTerrain() {
   const T = sc.terrain;
   const seedIn = inNum(() => T.seed, v => { T.seed = Math.round(v); regen(); }, { step:1 });
@@ -755,7 +818,8 @@ function tabTerrain() {
       F('Зерно — другой вариант той же местности', h('div', { class:'rg' }, seedIn, h('button', { class:'btn', title:'Случайное зерно',
         onclick:() => { pushUndo(); T.seed = Math.floor(Math.random() * 99999); regen(); renderLeft(); } }, '⚄ Случайное'))),
       F('Высота рельефа', inRange(() => T.relief, v => { T.relief = v; regen(); }, { min:.2, max:2.5, step:.05, fmt:v => '×' + v.toFixed(2) })),
-      h('div', { class:'hint' }, 'Генерация пересоздаёт карту целиком, ручные правки кистью при этом теряются. Вернуть их можно через Ctrl+Z.')),
+      h('div', { class:'hint' }, 'Генерация пересоздаёт карту целиком, ручные правки кистью при этом теряются. Вернуть их можно через Ctrl+Z. Застройка остаётся на месте — после смены местности её стоит перегенерировать.')),
+    citySection(),
     Sec('Кисти рельефа',
       h('div', { class:'tools' }, BRUSHES.map(([id, n]) => h('button', { class:'btn' + (mode === 'brush' && brush.tool === id ? ' on' : ''),
         onclick:() => { if (mode === 'brush' && brush.tool === id) setMode('select'); else { brush.tool = id; setMode('brush'); } } }, n))),
@@ -787,14 +851,18 @@ function tabCatalog() {
     grid)];
 }
 
+let genOpen = false;
 function tabScene() {
   if (!sc.objects.length) return [h('div', { class:'sec' }, h('div', { class:'empty' }, 'На карте пока нет объектов — добавьте их во вкладке «Объекты».'))];
-  return CATS.map(c => { const list = sc.objects.filter(o => CATALOG[o.type].cat === c.id); if (!list.length) return null;
-    return h('div', { class:'sec' }, h('div', { class:'sh' }, c.name, h('span', { class:'sp' }), String(list.length)),
-      list.map(o => h('div', { class:'ol' + (sel && sel.id === o.id ? ' sel' : ''), onclick:() => select('obj', o.id), ondblclick:() => focusObj(o) },
-        h('i', { class:'dot ' + o.side }), svgIcon(CATALOG[o.type].icon), h('span', { class:'nm' }, o.name || CATALOG[o.type].name),
-        h('span', { class:'st', title:'Шаг появления → шаг отметки' }, `${stepShort(o.show)}→${stepShort(o.mark)}`),
-        h('button', { class:'x', title:'Удалить', onclick:e => { e.stopPropagation(); delObj(o); } }, '✕')))); }).filter(Boolean);
+  const row = o => h('div', { class:'ol' + (sel && sel.id === o.id ? ' sel' : ''), onclick:() => select('obj', o.id), ondblclick:() => focusObj(o) },
+    h('i', { class:'dot ' + o.side }), svgIcon(CATALOG[o.type].icon), h('span', { class:'nm' }, o.name || CATALOG[o.type].name),
+    h('span', { class:'st', title:'Шаг появления → шаг отметки' }, `${stepShort(o.show)}→${stepShort(o.mark)}`),
+    h('button', { class:'x', title:'Удалить', onclick:e => { e.stopPropagation(); delObj(o); } }, '✕'));
+  const gen = sc.objects.filter(o => o.auto === 'city'), selGen = !!(selObj() && selObj().auto === 'city');
+  return [...CATS.map(c => { const list = sc.objects.filter(o => CATALOG[o.type].cat === c.id && o.auto !== 'city'); if (!list.length) return null;
+    return h('div', { class:'sec' }, h('div', { class:'sh' }, c.name, h('span', { class:'sp' }), String(list.length)), list.map(row)); }),
+    gen.length ? h('div', { class:'sec' }, h('details', { class:'gen', open:genOpen || selGen, ontoggle:e => { genOpen = e.target.open; } },
+      h('summary', null, `Застройка — сгенерировано · ${gen.length}`), gen.map(row))) : null].filter(Boolean);
 }
 
 function listEditor(arr, cols, make) {
@@ -1085,6 +1153,9 @@ function inspObj(o) {
         h('button', { class:'btn' + (active ? ' on' : ''), onclick:() => active ? setMode('select') : startPath(o) }, active ? '✓ Готово' : '✚ Ставить точки на карте'),
         pts.length > 1 ? h('button', { class:'btn', onclick:() => { pushUndo(); if (isR) o.pts.length = 1; else o.wp.length = 0; markObj(o); renderInspector(); } }, 'Очистить') : null)));
   }
+  if (o.auto) out.push(Sec('Сгенерирован',
+    h('div', { class:'hint' }, o.auto === 'city' ? 'Поставлен генератором застройки (вкладка «Рельеф»): перегенерация района заменит его.' : 'Поставлен типом местности: смена местности или зерна заменит его.'),
+    h('div', { class:'bar' }, h('button', { class:'btn', onclick:() => { pushUndo(); delete o.auto; markObj(o); syncHandles(); renderInspector(); refreshLists(); toast('Объект закреплён — перегенерация его не тронет'); } }, 'Закрепить'))));
   out.push(Sec('Действия', h('div', { class:'bar' },
     h('button', { class:'btn', onclick:() => focusObj(o) }, 'Камеру к объекту'),
     h('button', { class:'btn', onclick:() => dupObj(o) }, 'Копия'),
@@ -1309,7 +1380,7 @@ addEventListener('keydown', ev => {
   if (mod && ev.code === 'KeyY') { if (typing) return; ev.preventDefault(); redo(); return; }
   if (mod && ev.code === 'KeyS') { ev.preventDefault(); save(); toast('Сохранено'); return; }
   if (typing) { if (ev.code === 'Escape') document.activeElement.blur(); return; }
-  if (ev.code === 'Escape') { if ($('dlg').classList.contains('on')) closeDialog(); else if ($('modal').classList.contains('on')) closePreview(); else if (mode !== 'select') setMode('select'); else select(null); }
+  if (ev.code === 'Escape') { if (pickCenter) { setPickCenter(false); renderLeft(); } else if ($('dlg').classList.contains('on')) closeDialog(); else if ($('modal').classList.contains('on')) closePreview(); else if (mode !== 'select') setMode('select'); else select(null); }
   else if (ev.code === 'Enter' && mode === 'path') setMode('select');
   else if (ev.code === 'Delete' || ev.code === 'Backspace') { const o = selObj(); if (o) { ev.preventDefault(); delObj(o); } }
   else if (mod && ev.code === 'KeyD') { ev.preventDefault(); const o = selObj(), s = selStep(); if (o) dupObj(o); else if (s) dupStep(s); }
@@ -1349,7 +1420,7 @@ function frame() {
 renderAll();
 if (SERVER) syncCatalogCast();
 requestAnimationFrame(frame);
-window.__ed = { get sc() { return sc; }, world, select, setMode, startPlace, placeAt, regen, addRandomPath, preview, hf, Core };   // для отладки из консоли
+window.__ed = { get sc() { return sc; }, world, select, setMode, startPlace, placeAt, regen, addRandomPath, genCity, clearCity, CityGen, preview, hf, Core, camera, controls };   // для отладки из консоли
 </script>
 </body>
 </html>

@@ -53,6 +53,10 @@ function makeNoise(seed) {
 const EN = makeNoise(31);      // шум для неровных краёв модификаторов
 
 /* =========================== пути =========================== */
+const smoothArr = (a, k) => { for (let p = 0; p < k; p++) { const b = a; a = b.map((v, i) => (b[Math.max(0, i - 1)] + v * 2 + b[Math.min(b.length - 1, i + 1)]) / 4); } return a; };
+/* Единичные нормали к ломаной: точка, смещённая вбок на k, = p + n·k. */
+const pathNormals = S => S.map((p, i) => { const a = S[Math.max(0, i - 1)], b = S[Math.min(S.length - 1, i + 1)], dx = b.x - a.x, dz = b.z - a.z, L = Math.hypot(dx, dz) || 1; return [-dz / L, dx / L]; });
+const hashStr = s => { let h = 7; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) | 0; return h; };
 function smoothPath(pts, step = 2) {
   if (!pts || pts.length < 2) return (pts || []).map(([x, z]) => ({ x, z }));
   const c = new THREE.CatmullRomCurve3(pts.map(([x, z]) => new THREE.Vector3(x, 0, z)), false, 'centripetal');
@@ -154,9 +158,29 @@ const MODS = {
         const b = bed[n.i] + (bed[n.i + 1] - bed[n.i]) * n.t, target = b + o.depth * Math.pow(Math.min(1, n.d / reach), 1.6) * 1.15;
         return Math.min(h, h + (target - h) * ss(reach, hw * .7, n.d)); } };
   },
+  /* Выравнивание района: земля в круге тянется к средней высоте с заданной силой. */
+  level(o) { const r = o.radius, R = r * 1.3; let T = 0;
+    return { x0:o.x - R, x1:o.x + R, z0:o.z - R, z1:o.z + R,
+      pre(hf) { let s = 0, n = 0;
+        for (let i = 0; i <= 4; i++) { const k = i ? i * 6 : 1; for (let j = 0; j < k; j++) { const a = j / k * 6.283 + i, d = r * i / 5; s += hf.sample(o.x + Math.cos(a) * d, o.z + Math.sin(a) * d); n++; } }
+        T = s / n; },
+      f(x, z, h) { const q = Math.hypot(x - o.x, z - o.z) / r * (1 + (EN.v(x * .05 + o.z, z * .05 - o.x) - .5) * .3), w = ss(1.3, .8, q) * (o.strength ?? .7);
+        return w > 0 ? h + (T - h) * w : h; } }; },
+  /* Полотно дороги: поперёк — ровно, вдоль — сглаженный профиль земли, обочины плавно уходят в рельеф. */
+  road(o) {
+    const S = smoothPath(o.pts, 2); if (S.length < 2) return null;
+    const hw = o.width / 2 + .6, reach = hw + Math.max(3, hw);
+    let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; S.forEach(p => { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); });
+    const near = pathIndex(S, reach); let bed = [];
+    return { x0:x0 - reach, x1:x1 + reach, z0:z0 - reach, z1:z1 + reach,
+      pre(hf) { bed = smoothArr(S.map(p => hf.sample(p.x, p.z)), 6); },
+      f(x, z, h) { const n = near(x, z); if (!n || n.d > reach) return h;
+        const b = bed[n.i] + (bed[n.i + 1] - bed[n.i]) * n.t; return h + (b - h) * (1 - ss(hw, reach, n.d)); } };
+  },
   pad(o, d) {
     const sc = o.scale || 1, fp = d.fp ? valOf(d.fp, o) : [valOf(d.r, o) * .75, valOf(d.r, o) * .75];
-    const hx = fp[0] * sc, hz = fp[1] * sc, blend = Math.max(7, Math.max(hx, hz) * .9), rot = (o.rot || 0) * DEG, c = Math.cos(rot), s = Math.sin(rot);
+    const hx = fp[0] * sc, hz = fp[1] * sc, rot = (o.rot || 0) * DEG, c = Math.cos(rot), s = Math.sin(rot);
+    const blend = o.blend > 0 ? Math.max(1.5, o.blend) : Math.max(7, Math.max(hx, hz) * .9);   // blend — ширина склона; генератор застройки ставит узкий
     const R = Math.hypot(hx, hz) + blend * 1.4; let T = 0;
     return { x0:o.x - R, x1:o.x + R, z0:o.z - R, z1:o.z + R,
       pre(hf) { let sum = hf.sample(o.x, o.z) * 2, n = 2;          // высота площадки — средняя по основанию
@@ -320,6 +344,14 @@ class Builder {
     const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(v), this.e.mat); this.p.add(l); return l; }
   segs(arr) { if (!arr.length) return null; const v = []; arr.forEach(s => v.push(new THREE.Vector3(s[0], s[1], s[2]), new THREE.Vector3(s[3], s[4], s[5])));
     const l = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(v), this.e.mat); this.p.add(l); return l; }
+  /* Заливка-лента между двумя рядами точек [x,y,z] (стены и переходы вдоль пути): закрывает линии позади, как у коробок. */
+  ribbon(a, b) {
+    const n = Math.min(a.length, b.length); if (n < 2) return null;
+    const pos = new Float32Array(n * 6), idx = [];
+    for (let i = 0; i < n; i++) { pos.set(a[i], i * 6); pos.set(b[i], i * 6 + 3); if (i) { const p = (i - 1) * 2, q = i * 2; idx.push(p, p + 1, q, q, p + 1, q + 1); } }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setIndex(idx);
+    const m = new THREE.Mesh(g, this.W.fill2); this.p.add(m); this.e.fills.push(m); return m;
+  }
   /* Высота земли в локальной точке (с учётом поворота и масштаба) относительно основания объекта. */
   groundAt(lx, lz) { const o = this.o, r = (o.rot || 0) * DEG, sc = o.scale || 1, c = Math.cos(r), s = Math.sin(r);
     const x = o.x + (lx * c + lz * s) * sc, z = o.z + (-lx * s + lz * c) * sc; return (this.W.hf.sample(x, z) - this.W.hf.sample(o.x, o.z)) / sc; }
@@ -386,6 +418,7 @@ class Extras {
 /* =========================== каталог =========================== */
 const CATS = [
   { id:'build',   name:'Здания' },
+  { id:'city',    name:'Застройка' },
   { id:'special', name:'Особые объекты' },
   { id:'defense', name:'Оборона' },
   { id:'squad',   name:'Отряды' },
@@ -413,6 +446,12 @@ const P = {
   color:   { label:'Цвет поля', type:'select', options:[['grey', 'Серый'], ['red', 'Красный'], ['green', 'Зелёный']] },
   model:   { label:'Модель', type:'select', options:[['mech', 'Мех'], ['human', 'Человек'], ['sphere', 'Шар'], ['cube', 'Куб']] },
   glitch:  { label:'Сила помех', type:'range', min:0, max:1, step:.05, unit:'%' },
+  floors:  { label:'Этажей', type:'int', min:1, max:40 },
+  roof:    { label:'Крыша', type:'select', options:[['flat', 'Плоская'], ['antenna', 'С антенной'], ['stepped', 'Уступами'], ['pitched', 'Двускатная']] },
+  bays:    { label:'Секций в ряду', type:'int', min:1, max:10 },
+  tiers:   { label:'Ярусов (наибольшее)', type:'int', min:1, max:6 },
+  style:   { label:'Вид', type:'select', options:[] },          // варианты задаёт тип в pui.style.options
+  strength:{ label:'Сила выравнивания', type:'range', min:0, max:1, step:.05, unit:'%' },
 };
 const DOME_COLORS = { grey:'#c9ccc4', red:'#ff4a3a', green:'#59f28a' };
 const ICON = {
@@ -467,9 +506,46 @@ const ICON = {
   waypoint:'<path d="M16 28V12M16 3l5 5-5 5-5-5z"/><ellipse cx="16" cy="27" rx="7" ry="2"/>',
   zone:'<circle cx="16" cy="16" r="12" stroke-dasharray="4 3"/><path d="M16 12v8M12 16h8"/>',
   route:'<path d="M5 27c4-2 2-8 8-9s3-7 9-8 4-4 6-6" stroke-dasharray="3 2"/><circle cx="5" cy="27" r="1.5"/>',
+  block:'<path d="M5 28V7h12v21M17 28V14h9v14M3 28h26M8 11h6M8 15h6M8 19h6M8 23h6M20 18h3M20 22h3"/>',
+  warehouse:'<path d="M3 26V15q13-8 26 0v11zM8 26v-6h6v6M18 26v-6h6v6"/>',
+  road:'<path d="M10 29 14 3M22 29 18 3M16 27v-3M16 19v-3M16 11v-3"/>',
+  plaza:'<path d="M4 8h24v18H4zM8 12h16v10H8zM16 13v6M14 19h4"/>',
+  pier:'<path d="M3 12h18v4H3zM6 16v8M12 16v8M18 16v8M2 25c4-2 6 2 10 0s6-2 10 0 6 2 8 0"/>',
+  crane:'<path d="M8 28 10 13M15 28l-2-15M9 13h5M6 12 21 6h8M11 12V5l10 1M27 6v9M25 15h4M9 21l5-4M14 21l-5-4"/>',
+  stack:'<path d="M3 27h26M4 27v-6h11v6M17 27v-6h11v6M4 21v-6h11v6M17 21v-6h11M7 15v-5h11v5"/>',
+  spad:'<path d="M4 10 10 4h12l6 6v12l-6 6H10l-6-6z"/><circle cx="16" cy="16" r="6"/><path d="M14 13v6M18 13v6M14 16h4"/>',
+  bighangar:'<path d="M2 27V14q14-11 28 0v13zM8 27V17h16v10M12 17v10M16 17v10M20 17v10"/>',
+  ctower:'<path d="M13 28V14M19 28V14M10 14h12l-2-6h-8zM16 8V3M9 28h14M13 3h6"/>',
+  ftower:'<path d="M9 28V10h14v18M7 10V6h4v4M14 10V6h4v4M21 10V6h4v4M7 10h18M14 16v4M18 16v4M6 28h20"/>',
+  gate:'<path d="M3 28V9h8v19M21 28V9h8v19M11 13h10M14 13v15M18 13v15M11 18h10M3 9V6M8 9V6M24 9V6M29 9V6"/>',
+  fwall:'<path d="M3 27 29 13M3 21 29 7M3 21v6M29 7v6M8 18.5v-3l3-1.5v3M15 15v-3l3-1.5v3M22 11v-3l3-1.5v3"/>',
+  module:'<path d="M4 11h19l5 5-5 5H4l-2-5zM9 11v10M15 11v10M21 11v10M7 21v6M19 21v6M4 27h18"/>',
+  hub:'<path d="M10 6h12l6 6v8l-6 6H10l-6-6v-8z"/><path d="M12 11h8v10h-8zM1 16h3M28 16h3M16 2v4"/>',
+  tube:'<path d="M2 12h28M2 18h28M7 12v6M13 12v6M19 12v6M25 12v6M10 18v10M22 18v10"/>',
+  level:'<path d="M2 26c4-6 8-12 14-12s10 6 14 12"/><path d="M4 19h24M8 23h16" stroke-dasharray="3 2"/>',
 };
 const hexPts = (r, y) => Array.from({ length:6 }, (_, i) => [Math.cos(i / 6 * 6.283) * r, y, Math.sin(i / 6 * 6.283) * r]);
 const editorRing = (X, o, r) => X.loop(o.x, o.z, r, { dash:2, gap:.5, op:.35, color:C.ink, layer:'editor' });
+
+/* --- помощники застройки (все линии собираются в один массив отрезков — один вызов отрисовки на объект) --- */
+const FH = 1.1;                                       // высота этажа в юнитах (стилизованная, как у остальных моделей)
+const rectAt = (a, b, y, s) => s.push([-a, y, -b, a, y, -b], [a, y, -b, a, y, b], [a, y, b, -a, y, b], [-a, y, b, -a, y, -b]);
+/* Пояса перекрытий и простенки по фасадам коробки w×d от y0 до y1. */
+function facade(w, d, y0, y1, floorH, bay, s) {
+  for (let y = y0 + floorH; y < y1 - .05; y += floorH) rectAt(w / 2, d / 2, y, s);
+  if (y1 - y0 < floorH * 1.5) return;
+  for (const [L, off, alongX] of [[w, d / 2, true], [d, w / 2, false]]) { const n = Math.floor(L / bay);
+    for (let i = 1; i < n; i++) { const t = -L / 2 + L * i / n; for (const k of [-1, 1]) s.push(alongX ? [t, y0, k * off, t, y1, k * off] : [k * off, y0, t, k * off, y1, t]); } }
+}
+/* Зубцы по прямой кромке от (x0,z0) до (x1,z1) на высоте y. */
+function crenel(x0, z0, x1, z1, y, h, s) {
+  const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(L / 2.4)), at = t => [x0 + (x1 - x0) * t, z0 + (z1 - z0) * t];
+  for (let i = 0; i < n; i++) { const [ax, az] = at((i + .2) / n), [bx, bz] = at((i + .8) / n);
+    s.push([ax, y, az, ax, y + h, az], [ax, y + h, az, bx, y + h, bz], [bx, y + h, bz, bx, y, bz]); }
+}
+const blockTop = o => { const H = Math.max(1, o.floors | 0) * FH; return H + (o.roof === 'antenna' ? Math.max(3, H * .3) : o.roof === 'pitched' ? Math.min(o.width, o.depth) * .38 : 1); };
+/* Точки пути со сглаженной высотой земли: [x, y, z] со смещением k вбок. */
+function pathSide(hf, S, N, g, k, lift) { return S.map((p, i) => { const x = p.x + N[i][0] * k, z = p.z + N[i][1] * k; return [x, (g ? g[i] : hf.sample(x, z)) + lift, z]; }); }
 
 const CATALOG = {
   /* --- здания --- */
@@ -522,6 +598,172 @@ const CATALOG = {
       const st = []; S.forEach((p, i) => { if (i % 4) return; const g = hf.sample(p.x, p.z); st.push([p.x, g, p.z, p.x, g + 3, p.z]); }); B.segs(st); } },
   crates:  { cat:'build', name:'Склад контейнеров', desc:'Штабеля грузовых контейнеров', side:'neutral', tag:'Склад', r:9, top:7, fp:[9, 6],
     build(B) { [[-5, 0, -3, 0], [1, 0, -3, 0], [-5, 0, 3, 0], [-2, 3, -3, 0], [6, 0, 3, .4]].forEach(([x, y, z, r]) => B.box(5, 3, 2.6, x, y, z, r)); } },
+  /* --- застройка (генератор районов ставит их сам, но каждый можно поставить и вручную) --- */
+  block:   { cat:'city', name:'Жилой блок', desc:'Дом или многоэтажка: ширина, глубина, этажи, крыша', side:'neutral', tag:'Застройка',
+    r:o => Math.max(o.width, o.depth) * .6, top:blockTop, fp:o => [o.width / 2, o.depth / 2],
+    params:{ width:10, depth:8, floors:5, roof:'flat' }, pui:{ width:{ min:3, max:40 }, depth:{ min:3, max:40 } },
+    build(B, o) { const w = o.width, d = o.depth, n = Math.max(1, o.floors | 0), H = n * FH, st = (n > 24 ? 3 : n > 12 ? 2 : 1) * FH, s = [];
+      if (o.roof === 'stepped' && n >= 5) { const h1 = Math.max(2, Math.round(n * .65)) * FH, w2 = w * .66, d2 = d * .66;
+        B.box(w, h1, d); B.box(w2, H - h1, d2, 0, h1, 0); facade(w, d, 0, h1, st, 3.2, s); facade(w2, d2, h1, H, st, 3.2, s);
+        B.box(w2 * .4, 1, d2 * .4, 0, H, 0); }
+      else { B.box(w, H, d); facade(w, d, 0, H, st, 3.2, s);
+        if (o.roof === 'pitched') { const rh = Math.min(w, d) * .38, a = w / 2, b = d / 2;
+          if (w >= d) s.push([-a, H, -b, -a, H + rh, 0], [-a, H + rh, 0, -a, H, b], [a, H, -b, a, H + rh, 0], [a, H + rh, 0, a, H, b], [-a, H + rh, 0, a, H + rh, 0]);
+          else s.push([-a, H, -b, 0, H + rh, -b], [0, H + rh, -b, a, H, -b], [-a, H, b, 0, H + rh, b], [0, H + rh, b, a, H, b], [0, H + rh, -b, 0, H + rh, b]); }
+        else B.box(Math.min(w * .3, 4), .9, Math.min(d * .3, 3), w * .18, H, -d * .12); }
+      if (o.roof === 'antenna') { const m = Math.max(3, H * .3), x = -w * .2, z = d * .15; s.push([x, H, z, x, H + m, z], [x - 1, H + m * .7, z, x + 1, H + m * .7, z], [x, H + m * .5, z - .8, x, H + m * .5, z + .8]); }
+      B.segs(s); } },
+  warehouse:{ cat:'city', name:'Склад', desc:'Длинный склад с арочной крышей и воротами вдоль борта', side:'neutral', tag:'Застройка',
+    r:o => Math.max(o.width, o.depth) * .6, top:o => 4 + o.width * .2, fp:o => [o.width / 2, o.depth / 2],
+    params:{ width:12, depth:22 }, pui:{ width:{ min:6, max:40 }, depth:{ min:6, max:60, label:'Длина' } },
+    build(B, o) { const w = o.width, d = o.depth, H = 4, rh = w * .2, a = w / 2, b = d / 2, s = [];
+      const arc = z => Array.from({ length:9 }, (_, i) => { const t = i / 8 * Math.PI; return [Math.cos(t) * a, H + Math.sin(t) * rh, z]; });
+      B.box(w, H, d);
+      const nr = Math.max(2, Math.round(d / 5)); for (let i = 0; i <= nr; i++) { const A = arc(-b + d * i / nr); for (let k = 0; k < 8; k++) s.push([...A[k], ...A[k + 1]]); }
+      for (const t of [.4, Math.PI / 2, Math.PI - .4]) s.push([Math.cos(t) * a, H + Math.sin(t) * rh, -b, Math.cos(t) * a, H + Math.sin(t) * rh, b]);
+      const nd = Math.max(1, Math.floor(d / 7)); for (let i = 0; i < nd; i++) { const z = -b + d * (i + .5) / nd;
+        s.push([a + .05, 0, z - 1.6, a + .05, 3, z - 1.6], [a + .05, 3, z - 1.6, a + .05, 3, z + 1.6], [a + .05, 3, z + 1.6, a + .05, 0, z + 1.6]); }
+      B.segs(s); } },
+  road:    { cat:'city', path:true, terra:'road', quiet:true, name:'Дорога', desc:'Улица, рулёжка, грунтовка или рельсы по точкам; выравнивает полотно', side:'neutral', tag:'Дорога', r:3, top:1,
+    params:{ pts:[], width:5, style:'street' },
+    pui:{ width:{ min:2, max:16, label:'Ширина полотна' }, style:{ label:'Покрытие', options:[['street', 'Улица'], ['taxi', 'Рулёжка'], ['track', 'Грунтовка'], ['rail', 'Рельсовый путь']] } },
+    build(B, o) { const S = smoothPath(o.pts, 2), hf = B.W.hf; if (S.length < 2) return; const N = pathNormals(S), hw = o.width / 2, st = o.style || 'street', s = [];
+      const side = (k, y = .3) => pathSide(hf, S, N, null, k, y), dash = (P, every, on) => { for (let i = 0; i < P.length - 1; i++) if (i % every < on) s.push([...P[i], ...P[i + 1]]); };
+      if (st === 'rail') { for (const k of [-.8, .8]) B.poly(side(k, .45));
+        const a = side(-1.4, .25), b = side(1.4, .25); for (let i = 0; i < S.length; i++) s.push([...a[i], ...b[i]]);
+        if (hw > 2.6) { B.poly(side(-hw)); B.poly(side(hw)); } }
+      else if (st === 'track') { dash(side(-hw * .5), 3, 2); dash(side(hw * .5), 3, 2); }
+      else { B.poly(side(-hw)); B.poly(side(hw));
+        if (st === 'taxi') { B.poly(side(0)); const a = side(-hw - .7), b = side(hw + .7);
+          for (let i = 0; i < S.length; i += 4) s.push([...a[i], a[i][0], a[i][1] + .9, a[i][2]], [...b[i], b[i][0], b[i][1] + .9, b[i][2]]); }
+        else if (hw >= 3.5) { B.poly(side(-.35)); B.poly(side(.35)); }
+        else if (hw >= 2) dash(side(0), 2, 1); }
+      B.segs(s); } },
+  plaza:   { cat:'city', name:'Площадь', desc:'Площадь с монументом, перекрёсток, сквер или пустая площадка', side:'neutral', tag:'Застройка',
+    r:o => Math.max(o.width, o.depth) * .55, top:o => o.style === 'plaza' ? 9 : 2, fp:o => [o.width / 2, o.depth / 2],
+    params:{ width:18, depth:18, style:'plaza' },
+    pui:{ width:{ min:4, max:60 }, depth:{ min:4, max:60 }, style:{ options:[['plaza', 'Площадь с монументом'], ['cross', 'Перекрёсток'], ['park', 'Сквер'], ['empty', 'Пустая']] } },
+    build(B, o) { const a = o.width / 2, b = o.depth / 2, y = .3, s = [], st = o.style || 'plaza';
+      if (st !== 'cross') rectAt(a, b, y, s);
+      if (st === 'plaza') { rectAt(a - 1.5, b - 1.5, y, s); B.cyl(2, 2.4, 1, 8); B.cyl(.45, 1, 7, 4, 0, 1, 0, { ry:Math.PI / 4 });
+        const r = Math.min(a, b) * .45; B.poly(Array.from({ length:33 }, (_, i) => { const t = i / 32 * 6.283; return [Math.cos(t) * r, y, Math.sin(t) * r]; }));
+        s.push([-a, y, 0, -r, y, 0], [r, y, 0, a, y, 0], [0, y, -b, 0, y, -r], [0, y, r, 0, y, b]); }
+      else if (st === 'cross') { for (const [k, alongX] of [[-1, true], [1, true], [-1, false], [1, false]]) { const L = alongX ? a : b, e = alongX ? b : a;
+          for (let t = -L + 1; t <= L - 1; t += 1.1) { const p = k * (e - .4), q = k * (e - 2.6); s.push(alongX ? [t, y, p, t, y, q] : [p, y, t, q, y, t]); } } }
+      else if (st === 'park') { const rnd = mulberry32(hashStr(o.id)); s.push([-a, y, -b, a, y, b], [-a, y, b, a, y, -b]);
+        let n = 0; for (let x = -a + 2; x < a - 1.5 && n < 30; x += 4) for (let z = -b + 2; z < b - 1.5 && n < 30; z += 4) { if (rnd() < .3) continue;
+          const tx = x + (rnd() - .5) * 1.5, tz = z + (rnd() - .5) * 1.5, h = 1.8 + rnd() * 1.6; B.cyl(0, .9 + rnd() * .5, h, 5, tx, .8, tz); s.push([tx, 0, tz, tx, .8, tz]); n++; } }
+      B.segs(s); } },
+  pier:    { cat:'city', name:'Причал', desc:'Пирс на сваях: начало на берегу, ось X — в сторону воды', side:'neutral', tag:'Порт', pad:false, r:o => o.length / 2, top:3,
+    params:{ length:22, width:5 }, pui:{ length:{ min:6, max:60 }, width:{ min:2, max:14, label:'Ширина настила' } },
+    build(B, o) { const L = o.length, W2 = o.width / 2, y = 1.2, s = [];
+      B.tilt(L, .5, o.width, L / 2, y, 0, 0, 0, 0);
+      for (let x = 2; x <= L; x += 4) for (const z of [-W2 + .4, W2 - .4]) { const g = B.groundAt(x, z); if (y - g > .4) s.push([x, g - 1, z, x, y - .25, z]); }
+      for (let x = 3; x < L; x += 6) for (const z of [-W2 + .3, W2 - .3]) s.push([x, y + .25, z, x, y + .9, z]);
+      s.push([L + .1, y - .9, -W2, L + .1, y - .9, W2], [L + .1, y - .9, -W2, L + .1, y + .25, -W2], [L + .1, y - .9, W2, L + .1, y + .25, W2]);
+      B.segs(s); } },
+  crane:   { cat:'city', name:'Портовый кран', desc:'Портальный кран; стрела смотрит вдоль оси X', side:'neutral', tag:'Порт', pad:false, r:10, top:17,
+    build(B) { const s = [], bx0 = 1.4, bx1 = 19, by0 = 10.2, by1 = 11.2;
+      for (const x of [-3, 3]) for (const z of [-2.6, 2.6]) s.push([x, 0, z, x * .75, 8, z * .8]);
+      for (const z of [-2.6, 2.6]) s.push([-3, 0, z, 3, 0, z], [-2.9, 3.5, z * .93, 2.9, 3.5, z * .93], [-3, 0, z, 2.25, 8, z * .8], [3, 0, z, -2.25, 8, z * .8]);
+      B.box(5.6, 1, 5, 0, 8, 0); B.box(4, 2.6, 3.4, -.6, 9, 0);
+      B.tilt(bx1 - bx0, .7, 1.2, (bx0 + bx1) / 2, (by0 + by1) / 2 + .35, 0, 0, 0, Math.atan2(by1 - by0, bx1 - bx0));
+      for (let i = 0; i < 8; i++) { const t0 = i / 8, t1 = (i + 1) / 8, x0 = bx0 + (bx1 - bx0) * t0, x1 = bx0 + (bx1 - bx0) * t1, y0 = by0 + (by1 - by0) * t0, y1 = by0 + (by1 - by0) * t1;
+        s.push([x0, y0, 0, (x0 + x1) / 2, y0 - 1.1, 0], [(x0 + x1) / 2, y0 - 1.1, 0, x1, y1, 0]); }
+      s.push([-2.4, 11.6, -1.5, -1, 16.5, 0], [-2.4, 11.6, 1.5, -1, 16.5, 0], [-1, 16.5, 0, bx1, by1 + .7, 0], [-1, 16.5, 0, -6.5, 11, 0]);
+      B.box(4.5, .6, 1.2, -5, 10.4, 0); B.box(2, 1.6, 2.2, -6.4, 8.8, 0);
+      s.push([14, by0 + .55, 0, 14, 4, 0]); B.box(1, .8, 1, 14, 3.2, 0, 0, { fill:false });
+      B.segs(s); } },
+  stack:   { cat:'city', name:'Контейнерный штабель', desc:'Два ряда контейнеров разной высоты', side:'neutral', tag:'Порт',
+    r:o => o.bays * 2.6 + 1, top:o => o.tiers * 2.1, fp:o => [o.bays * 2.5 + .3, 2.6],
+    params:{ bays:4, tiers:3 },
+    build(B, o) { const n = Math.max(1, o.bays | 0), T = Math.max(1, o.tiers | 0), rnd = mulberry32(hashStr(o.id)), s = [], CL = 4.6, CH = 2.1, CW = 2.2;
+      for (let i = 0; i < n; i++) for (const z of [-1.2, 1.2]) { const k = 1 + Math.floor(rnd() * T), x = -n * 2.5 + 2.5 + i * 5, f = z + Math.sign(z) * CW / 2;
+        B.box(CL, k * CH, CW, x, 0, z);
+        for (let t = 1; t < k; t++) s.push([x - CL / 2, t * CH, f, x + CL / 2, t * CH, f], [x - CL / 2, t * CH, z - CW / 2, x - CL / 2, t * CH, z + CW / 2], [x + CL / 2, t * CH, z - CW / 2, x + CL / 2, t * CH, z + CW / 2]);
+        for (const dx of [-CL / 4, 0, CL / 4]) s.push([x + dx, 0, f, x + dx, k * CH, f]); }
+      B.segs(s); } },
+  spad:    { cat:'city', name:'Посадочная площадка', desc:'Площадка космопорта: разметка, огни, газоотбойник', side:'neutral', tag:'Космопорт',
+    r:o => o.radius * 1.15, top:4, fp:o => [o.radius, o.radius],
+    params:{ radius:12 }, pui:{ radius:{ min:6, max:30, label:'Размер площадки' } },
+    build(B, o) { const r = o.radius, y = .65, s = [];
+      B.cyl(r * 1.08, r * 1.08, .6, 8, 0, 0, 0, { ry:Math.PI / 8 });
+      B.poly(Array.from({ length:49 }, (_, i) => { const t = i / 48 * 6.283; return [Math.cos(t) * r * .62, y, Math.sin(t) * r * .62]; }));
+      for (let i = 0; i < 24; i += 2) { const t0 = i / 24 * 6.283, t1 = (i + 1) / 24 * 6.283, q = r * .5; s.push([Math.cos(t0) * q, y, Math.sin(t0) * q, Math.cos(t1) * q, y, Math.sin(t1) * q]); }
+      s.push([-r * .2, y, -r * .25, -r * .2, y, r * .25], [r * .2, y, -r * .25, r * .2, y, r * .25], [-r * .2, y, 0, r * .2, y, 0]);
+      for (let i = 0; i < 8; i++) { const t = (i + .5) / 8 * 6.283, q = r * 1.0; s.push([Math.cos(t) * q, y, Math.sin(t) * q, Math.cos(t) * q, y + 1, Math.sin(t) * q]); }
+      for (const k of [0, 1.6]) s.push([r * .78 - k, y, -1.4, r * .92 - k, y, 0], [r * .92 - k, y, 0, r * .78 - k, y, 1.4]);
+      B.tilt(r * 1.3, 3, .5, 0, 1.5, -r * 1.25, -.35, 0, 0);
+      B.segs(s); } },
+  bighangar:{ cat:'city', name:'Большой ангар', desc:'Ангар для кораблей; ворота во всю ширину на стороне +Z', side:'neutral', tag:'Космопорт',
+    r:o => Math.max(o.width, o.depth) * .6, top:o => 7 + o.width * .28, fp:o => [o.width / 2, o.depth / 2],
+    params:{ width:24, depth:30 }, pui:{ width:{ min:10, max:50 }, depth:{ min:10, max:60 } },
+    build(B, o) { const w = o.width, d = o.depth, a = w / 2, b = d / 2, H = 7, rh = w * .28, s = [];
+      const arc = z => Array.from({ length:13 }, (_, i) => { const t = i / 12 * Math.PI; return [Math.cos(t) * a, H + Math.sin(t) * rh, z]; });
+      B.box(w, H, d);
+      const nr = Math.max(3, Math.round(d / 6)); for (let i = 0; i <= nr; i++) { const A = arc(-b + d * i / nr); for (let k = 0; k < 12; k++) s.push([...A[k], ...A[k + 1]]); }
+      for (const t of [.55, 1.15, 1.99, 2.59]) s.push([Math.cos(t) * a, H + Math.sin(t) * rh, -b, Math.cos(t) * a, H + Math.sin(t) * rh, b]);
+      const dw = a * .8, dh = H + rh * .55, z = b + .05; s.push([-dw, 0, z, -dw, dh, z], [-dw, dh, z, dw, dh, z], [dw, dh, z, dw, 0, z]);
+      for (let x = -dw + 3; x < dw - .5; x += 3) s.push([x, 0, z, x, Math.min(dh, H + Math.sqrt(Math.max(0, 1 - (x / a) ** 2)) * rh) - .3, z]);
+      B.box(3, 3.5, d * .35, a + 1.5, 0, -b * .45);
+      B.segs(s); } },
+  ctower:  { cat:'city', name:'Диспетчерская башня', desc:'Башня управления полётами: остеклённая кабина и радар', side:'neutral', tag:'Космопорт', r:6, top:o => o.height + 9, fp:[5, 5],
+    params:{ height:22 }, pui:{ height:{ min:8, max:50, label:'Высота башни' } },
+    build(B, o) { const H = o.height;
+      B.box(9, 4, 9); B.cyl(1.7, 2.4, H - 4, 8, 0, 4, 0);
+      B.cyl(2.6, 2.6, 1, 8, 0, H, 0); B.cyl(4.4, 3, 3.2, 8, 0, H + 1, 0, { open:true }); B.cyl(4.8, 4.6, .5, 8, 0, H + 4.2, 0);
+      B.segs([[0, H + 4.7, 0, 0, H + 9, 0], [-1, H + 8, 0, 1, H + 8, 0]]);
+      const g = B.group(0, H + 6.2, 0); g.userData.spd = 1.1; B.e.spin.push(g); B.into(g, () => B.box(4.4, .5, .6, 0, 0, 0, 0, { fill:false })); } },
+  ftower:  { cat:'city', name:'Крепостная башня', desc:'Башня с зубцами и бойницами', side:'neutral', tag:'Укрепление', r:5, top:o => o.height + 2.2, fp:[3.8, 3.8],
+    params:{ height:12 }, pui:{ height:{ min:5, max:30, label:'Высота башни' } },
+    build(B, o) { const H = o.height, s = [], a = 4;
+      B.cyl(3 * Math.SQRT2, 3.6 * Math.SQRT2, H, 4, 0, 0, 0, { ry:Math.PI / 4 }); B.box(8, .8, 8, 0, H, 0);
+      crenel(-a, -a, a, -a, H + .8, 1.3, s); crenel(a, -a, a, a, H + .8, 1.3, s); crenel(a, a, -a, a, H + .8, 1.3, s); crenel(-a, a, -a, -a, H + .8, 1.3, s);
+      for (const y of [H * .35, H * .68]) for (const [x, z] of [[0, -3.32], [3.32, 0], [0, 3.32], [-3.32, 0]]) s.push([x, y, z, x, y + 1.4, z]);
+      B.segs(s); } },
+  gate:    { cat:'city', name:'Ворота', desc:'Надвратная башня с проёмом и решёткой; ось X — вдоль стены', side:'neutral', tag:'Укрепление',
+    r:o => o.width / 2 + 5, top:13, fp:o => [o.width / 2 + 4.5, 3.4],
+    params:{ width:10 }, pui:{ width:{ min:4, max:24, label:'Проём ворот' } },
+    build(B, o) { const a = o.width / 2, H = 11, s = [];
+      for (const k of [-1, 1]) { const cx = k * (a + 2.25); B.box(4.5, H, 6, cx, 0, 0); crenel(cx - 2.25, -3, cx + 2.25, -3, H, 1.2, s); crenel(cx - 2.25, 3, cx + 2.25, 3, H, 1.2, s); }
+      B.box(o.width, 3, 5, 0, 7, 0); crenel(-a, -2.5, a, -2.5, 10, 1.1, s); crenel(-a, 2.5, a, 2.5, 10, 1.1, s);
+      for (let x = -a + 1; x < a - .4; x += 1.5) s.push([x, 0, 0, x, 7, 0]);
+      for (let y = 1.5; y < 7; y += 1.5) s.push([-a, y, 0, a, y, 0]);
+      B.segs(s); } },
+  fwall:   { cat:'city', path:true, quiet:true, name:'Крепостная стена', desc:'Стена с зубцами вдоль точек', side:'neutral', tag:'Укрепление', r:3, top:o => o.height + 1.3,
+    params:{ pts:[], height:7 }, pui:{ height:{ min:3, max:20, label:'Высота стены' } },
+    build(B, o) { const S = smoothPath(o.pts, 2), hf = B.W.hf; if (S.length < 2) return; const N = pathNormals(S), H = o.height, t = 1.3, s = [], n = S.length;
+      const gc = smoothArr(S.map(p => hf.sample(p.x, p.z)), 3), tops = [];
+      for (const k of [-t, t]) { const bot = pathSide(hf, S, N, null, k, -.5), top = bot.map((q, i) => [q[0], gc[i] + H, q[2]]); tops.push(top);
+        B.poly(bot); B.poly(top); B.ribbon(bot, top);
+        for (let i = 0; i < n; i += 5) s.push([...bot[i], ...top[i]]);
+        s.push([...bot[n - 1], ...top[n - 1]]);
+        for (let i = 0; i < n - 1; i += 2) { const p = top[i], q = top[i + 1]; s.push([...p, p[0], p[1] + 1.3, p[2]], [p[0], p[1] + 1.3, p[2], q[0], q[1] + 1.3, q[2]], [q[0], q[1] + 1.3, q[2], ...q]); } }
+      B.ribbon(tops[0], tops[1]); s.push([...tops[0][0], ...tops[1][0]], [...tops[0][n - 1], ...tops[1][n - 1]]);
+      B.segs(s); } },
+  module:  { cat:'city', name:'Станционный модуль', desc:'Герметичный корпус на опорах; стыковочный узел на стороне +X', side:'neutral', tag:'Станция',
+    r:o => o.length / 2 + 1, top:6.6, fp:o => [o.length / 2 + .6, 3.2],
+    params:{ length:16 }, pui:{ length:{ min:6, max:40, label:'Длина модуля' } },
+    build(B, o) { const L = o.length, r = 2.6, y = 3.4, s = [], rr = r * 1.04;
+      B.cyl(r, r, L, 8, 0, y, 0, { rz:Math.PI / 2, center:true });
+      for (let x = -L / 2 + 3; x < L / 2 - 1; x += 4) for (let i = 0; i < 8; i++) { const a0 = i / 8 * 6.283, a1 = (i + 1) / 8 * 6.283;
+        s.push([x, y + rr * Math.sin(a0), rr * Math.cos(a0), x, y + rr * Math.sin(a1), rr * Math.cos(a1)]); }
+      for (const x of [-L / 2 + 2, L / 2 - 2]) s.push([x, 0, -1.8, x, y - r * .85, -1.1], [x, 0, 1.8, x, y - r * .85, 1.1], [x, 0, -1.8, x, 0, 1.8]);
+      B.cyl(1.4, 1.4, 1.1, 8, L / 2 + .5, y, 0, { rz:Math.PI / 2, center:true });
+      B.box(2.4, .8, 1.6, -L * .2, y + r * .9, 0);
+      B.segs(s); } },
+  hub:     { cat:'city', name:'Шлюзовой узел', desc:'Узел станции: шлюз и стыковка с четырёх сторон', side:'neutral', tag:'Станция', r:5, top:9.5, fp:[4.8, 4.8],
+    build(B) { B.cyl(4.3, 4.3, 5, 8, 0, .9, 0, { ry:Math.PI / 8 }); B.cyl(1.6, 4.3, 1.8, 8, 0, 5.9, 0, { ry:Math.PI / 8 });
+      for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) B.cyl(1.4, 1.4, 1.3, 8, x * 4.6, 3.4, z * 4.6, x ? { rz:Math.PI / 2, center:true } : { rx:Math.PI / 2, center:true });
+      B.segs([[0, 7.7, 0, 0, 10.5, 0], [-3, 0, -3, -3, .9, -3], [3, 0, -3, 3, .9, -3], [-3, 0, 3, -3, .9, 3], [3, 0, 3, 3, .9, 3]]); } },
+  tube:    { cat:'city', path:true, quiet:true, name:'Переход', desc:'Крытый переход между модулями, на опорах', side:'neutral', tag:'Станция', r:3, top:5,
+    params:{ pts:[] },
+    build(B, o) { const S = smoothPath(o.pts, 2), hf = B.W.hf; if (S.length < 2) return; const N = pathNormals(S), g = smoothArr(S.map(p => hf.sample(p.x, p.z)), 4), s = [], n = S.length;
+      const L0 = pathSide(hf, S, N, g, -1.1, 2.4), L1 = pathSide(hf, S, N, g, -1.1, 4.4), R0 = pathSide(hf, S, N, g, 1.1, 2.4), R1 = pathSide(hf, S, N, g, 1.1, 4.4);
+      [L0, L1, R0, R1].forEach(P => B.poly(P)); B.ribbon(L0, L1); B.ribbon(R0, R1); B.ribbon(L1, R1);
+      for (let i = 0; i < n; i += 3) s.push([...L0[i], ...L1[i]], [...L1[i], ...R1[i]], [...R1[i], ...R0[i]], [...R0[i], ...L0[i]]);
+      for (let i = 2; i < n - 2; i += 6) { const p = S[i]; s.push([p.x, hf.sample(p.x, p.z), p.z, p.x, g[i] + 2.4, p.z]); }
+      B.segs(s); } },
   /* --- особые --- */
   relay:   { cat:'special', name:'Узел ретрансляции', desc:'Мачта с антенной и аппаратной', side:'target', tag:'Основная цель', r:13, top:30, fp:[9, 7],
     build(B) { B.box(16, 3, 11); B.box(6, 6, 6, -4, 3, 1); B.lattice(.7, 2.4, 28, 3, 3, -1);
@@ -620,6 +862,8 @@ const CATALOG = {
     params:{ pts:[], width:14, depth:6 }, pui:{ depth:{ max:20 } }, extras(X, o) { X.water(o, .35); X.path(o.pts, false, { dash:2, gap:.6, op:.3, color:C.ink, layer:'editor' }); } },
   dryriver:{ cat:'terra', path:true, terra:'channel', monotone:true, name:'Сухое русло', desc:'Высохшая река без воды', side:'neutral', tag:'Русло', r:3, top:1,
     params:{ pts:[], width:16, depth:7 }, pui:{ depth:{ max:20 } }, extras(X, o) { X.path(o.pts, false, { dash:2, gap:.6, op:.3, color:C.ink, layer:'editor' }); } },
+  level:   { cat:'terra', terra:'level', name:'Выравнивание', desc:'Сглаживает землю под район: радиус и сила', side:'neutral', tag:'Рельеф', r:o => o.radius, top:1,
+    params:{ radius:50, strength:.7 }, pui:{ radius:{ min:10, max:150 } }, extras(X, o) { editorRing(X, o, o.radius); } },
   /* --- навигация --- */
   lz:      { cat:'nav', name:'Точка высадки', desc:'Место десантирования пилота', side:'nav', tag:'Навигация', r:7, top:9, fp:[5, 5],
     build(B) { B.poly(hexPts(6, .6), true); for (const y of [6, 8.5]) { B.poly([[-2, y, 0], [0, y - 2, 0], [2, y, 0]]); B.poly([[0, y, -2], [0, y - 2, 0], [0, y, 2]]); } },
@@ -642,7 +886,7 @@ function makeObject(type, x = 0, z = 0) {
   const o = { id:uid(), type, name:d.name, tag:d.tag, side:d.side, x, z, rot:0, scale:1, show:'start', mark:'start', label:true, meta:'' };
   Object.assign(o, clone(d.params || {}));
   if (d.path) o.pts = [[x, z]];
-  if (d.cat === 'terra') { o.label = false; o.mark = 'never'; }
+  if (d.cat === 'terra' || d.quiet) { o.label = false; o.mark = 'never'; }
   if (!d.kind && !d.terra && !d.path && d.pad !== false) o.ground = true;
   return o;
 }
@@ -674,6 +918,7 @@ class World {
     this.ents = new Map(); this.stepIdx = new Map();
     this.terrain = makeTerrain(hf, this.time, opt.terrain || {}); scene.add(this.terrain.mesh);
     this.fill = new THREE.MeshBasicMaterial({ color:C.bg, polygonOffset:true, polygonOffsetFactor:1, polygonOffsetUnits:1 });
+    this.fill2 = this.fill.clone(); this.fill2.side = THREE.DoubleSide;   // для лент вдоль путей (Builder.ribbon)
     this.minOp = opt.minOpacity || 0;
     this.animateDraw = opt.animateDraw !== false;
     this.animSquads = true;
