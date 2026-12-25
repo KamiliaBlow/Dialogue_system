@@ -1602,17 +1602,25 @@
           `;
         } else {
           const avatarUrl = getAvatarUrl(profile.avatar_path);
-          const avatarHtml = avatarUrl 
-            ? `<img src="${avatarUrl}" alt="${profile.callsign}" style="width:100%;height:100%;object-fit:cover;">`
-            : `<span style="font-size:1.5rem;color:var(--accent);opacity:0.5;">◈</span>`;
           slot.innerHTML = `
             <span class="slot-number">Слот ${profile.slot_number}</span>
             <div style="width:50px;height:50px;border:1px solid var(--accent);border-radius:3px;overflow:hidden;flex-shrink:0;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.3);margin-bottom:0.5rem;">
-              ${avatarHtml}
+              ${avatarUrl
+                ? '<img alt="" style="width:100%;height:100%;object-fit:cover;">'
+                : '<span style="font-size:1.5rem;color:var(--accent);opacity:0.5;">◈</span>'}
             </div>
-            <div class="slot-callsign">${profile.callsign}</div>
-            <div class="slot-mech">Мех: ${profile.mech_name}</div>
+            <div class="slot-callsign"></div>
+            <div class="slot-mech"></div>
           `;
+          // Позывной, мех и адрес аватара попадают в карточку только как текст и свойства элемента:
+          // в innerHTML позывной с разметкой исполнился бы как часть страницы.
+          if (avatarUrl) {
+            const avatar = slot.querySelector('img');
+            avatar.src = avatarUrl;
+            avatar.alt = profile.callsign;
+          }
+          slot.querySelector('.slot-callsign').textContent = profile.callsign;
+          slot.querySelector('.slot-mech').textContent = `Мех: ${profile.mech_name}`;
           // Тема пилота мини-образцом.
           const themeId = THEMES[profile.theme] ? profile.theme : savedPageTheme();
           const themeBadge = document.createElement('div');
@@ -1693,7 +1701,11 @@
       const avatarPreview = document.getElementById('avatarPreview');
       const avatarUrl = getAvatarUrl(profile?.avatar_path);
       if (avatarUrl) {
-        avatarPreview.innerHTML = `<img src="${avatarUrl}" alt="Avatar">`;
+        // Адрес аватара — свойством img, не строкой в innerHTML
+        const avatar = document.createElement('img');
+        avatar.alt = 'Avatar';
+        avatar.src = avatarUrl;
+        avatarPreview.replaceChildren(avatar);
       } else {
         avatarPreview.innerHTML = '<span class="placeholder">◈</span>';
       }
@@ -2072,7 +2084,10 @@
           const avatarPreview = document.getElementById('avatarPreview');
           // Use full_url if available, otherwise construct URL
           const avatarSrc = data.full_url || getAvatarUrl(data.avatar_path);
-          avatarPreview.innerHTML = `<img src="${avatarSrc}" alt="Avatar">`;
+          const avatar = document.createElement('img');
+          avatar.alt = 'Avatar';
+          avatar.src = avatarSrc;
+          avatarPreview.replaceChildren(avatar);
           showMessage('Аватар загруже', 'success');
         } else {
           showMessage(data.message || 'Ошибка загрузки аватара', 'error');

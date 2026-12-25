@@ -245,7 +245,10 @@ function preview(canvas) {
   function loop() {
     raf = requestAnimationFrame(loop);
     if (!canvas.isConnected) return;                // панель с превью закрыта — не рисуем
-    const w = canvas.clientWidth, h = canvas.clientHeight; if (canvas.width !== Math.round(w * renderer.getPixelRatio())) { renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    /* floor — как three.js пишет canvas.width в setSize. С round при дробном pixelRatio (масштаб Windows
+       125 %/150 %) проверка не сходилась, и размер буфера пересоздавался каждый кадр. */
+    if (canvas.width !== Math.floor(w * renderer.getPixelRatio())) { renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
     const t = (performance.now() - t0) / 1000;
     if (P) { align += ((dragging ? 0 : 1) - align) * .03; if (!dragging && align > .999) align = 1; P.pose(dragging ? t : 0, align, manual); }
     renderer.render(scene, cam);

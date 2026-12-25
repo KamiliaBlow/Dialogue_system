@@ -1013,7 +1013,12 @@ class World {
     if (d.kind === 'squad') return v.copy(e.lead).setY(e.lead.y + d.top * sc + 4 + (d.fly || 0));
     if (d.kind === 'zone') { const a = -2.3, x = o.x + Math.cos(a) * o.radius, z = o.z + Math.sin(a) * o.radius; return v.set(x, this.hf.sample(x, z) + 1.5, z); }
     if (d.kind === 'route' && e.routePts) { const p = e.routePts[e.routePts.length >> 1]; return v.copy(p).setY(p.y + 3); }
-    if (d.path && o.pts && o.pts.length > 1) { const S = smoothPath(o.pts, 4), p = S[S.length >> 1]; return v.set(p.x, this.hf.sample(p.x, p.z) + 4, p.z); }
+    if (d.path && o.pts && o.pts.length > 1) {
+      // Середина сглаженного пути зависит только от pts, а сущность пересобирается при любом их
+      // изменении — поэтому считается один раз, а не каждый кадр (кривая + сотня векторов под GC).
+      if (!e.midPt) { const S = smoothPath(o.pts, 4); e.midPt = S[S.length >> 1]; }
+      const p = e.midPt; return v.set(p.x, this.hf.sample(p.x, p.z) + 4, p.z);
+    }
     return v.set(o.x, this.hf.sample(o.x, o.z) + valOf(d.top, o) * sc + (o.side === 'target' ? 16 : 3), o.z);
   }
   routePoint(e, f) {

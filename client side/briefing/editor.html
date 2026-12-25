@@ -661,7 +661,12 @@ function placeHandles() {
   const put = (el, x, z) => { hv.set(x, hf.sample(x, z) + .5, z).project(camera);
     if (hv.z > 1) { el.style.display = 'none'; return; } el.style.display = '';
     el.style.transform = `translate(${((hv.x * .5 + .5) * W).toFixed(1)}px,${((-hv.y * .5 + .5) * H).toFixed(1)}px)` + (el.classList.contains('hdl') ? ' rotate(45deg)' : ''); };
-  for (const [id, d] of HD.map) { const o = findObj(id); if (!o) continue; const e = world.ents.get(id);
+  /* Индекс объектов на этот вызов: ручек столько же, сколько объектов, и линейный поиск на каждую
+     делал кадр O(N²) — на сгенерированном городе это сотни тысяч сравнений. Перестраивается при каждом
+     вызове, поэтому всегда соответствует текущему sc.objects; при совпадении id берётся первый
+     объект, как и у findObj. */
+  const byId = new Map(); for (const o of sc.objects) if (!byId.has(o.id)) byId.set(o.id, o);
+  for (const [id, d] of HD.map) { const o = byId.get(id); if (!o) continue; const e = world.ents.get(id);
     const [x, z] = isPath(o) && o.pts.length ? o.pts[0] : [o.x, o.z]; put(d, x, z); d.classList.toggle('dim', !!e && !e.shown); }
   for (const w of HD.wps) { const p = w._get(); if (p) put(w, p[0], p[1]); }
 }
@@ -1238,14 +1243,16 @@ async function attachVoice(s, f) {
 }
 function autoVoice(s) { pushUndo(); const r = planVoice(s); markDirty(); renderInspector(); toast(r.error || `Скорость подобрана · фраз: ${r.phrases}`); }
 let check = null;
-function stopCheck() { if (check) { check.audio.pause(); cancelAnimationFrame(check.raf); check = null; } }
+/* Blob-URL озвучки отдаётся вместе с остановкой или концом прогона: иначе каждый «▶ Проверить» оставлял
+   в памяти целый файл голоса до закрытия страницы. Каждый прогон создаёт новый Audio, старый не переиспользуется. */
+function stopCheck() { if (check) { check.audio.pause(); cancelAnimationFrame(check.raf); URL.revokeObjectURL(check.audio.src); check = null; } }
 async function checkVoice(s, cv, prev) {
   stopCheck(); const blob = await Core.getAudioBlob(s.voice.id); if (!blob) { toast('Файл озвучки не найден'); return; }
   const v = s.voice, audio = new Audio(URL.createObjectURL(blob)), tl = VC.typingTimeline(s.text || '', { speed:v.speed || VC.DEFAULT_SPEED, phraseProfile:v.phraseProfile });
   prev.classList.add('on'); prev.textContent = ''; check = { audio, raf:0 };
   const loop = () => { if (!check || check.audio !== audio) return; const ms = (audio.currentTime - v.start) * 1000; let n = 0; while (n < tl.times.length && tl.times[n] <= ms) n++;
     prev.textContent = tl.plain.slice(0, n); drawWave(cv, v, audio.currentTime);
-    if (audio.ended) { prev.textContent = tl.plain; drawWave(cv, v, -1); check = null; return; } check.raf = requestAnimationFrame(loop); };
+    if (audio.ended) { prev.textContent = tl.plain; drawWave(cv, v, -1); URL.revokeObjectURL(audio.src); check = null; return; } check.raf = requestAnimationFrame(loop); };
   try { await audio.play(); loop(); } catch (e) { toast('Браузер не дал воспроизвести звук'); }
 }
 function drawWave(cv, v, t) {

@@ -1062,7 +1062,15 @@
           
           const avatarEl = document.getElementById('pilotAvatar');
           if (profile.avatar_path) {
-            avatarEl.innerHTML = `<img src="${getAvatarUrl(profile.avatar_path)}" alt="${profile.callsign}" onerror="this.style.display='none';this.parentElement.innerHTML='<span class=\\'initials\\' style=\\'color:var(--accent);opacity:0.9;font-size:2.5rem;\\'>◈</span>'">`;
+            // Позывной и адрес аватара — свойства элемента, а не строка в innerHTML
+            const avatar = document.createElement('img');
+            avatar.alt = profile.callsign;
+            avatar.onerror = function () {
+              this.style.display = 'none';
+              this.parentElement.innerHTML = "<span class='initials' style='color:var(--accent);opacity:0.9;font-size:2.5rem;'>◈</span>";
+            };
+            avatar.src = getAvatarUrl(profile.avatar_path);
+            avatarEl.replaceChildren(avatar);
           }
         }
       } catch (e) {

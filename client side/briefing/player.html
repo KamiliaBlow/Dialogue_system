@@ -466,7 +466,9 @@ if (PL) {
   $('pReg').textContent = PL.region || M.sector || '';
   $('pRegName').textContent = PL.region || M.sector || '';
   const ll = `${Math.abs(PL.lat).toFixed(1)}° ${PL.lat >= 0 ? 'С' : 'Ю'} · ${Math.abs(PL.lon).toFixed(1)}° ${PL.lon >= 0 ? 'В' : 'З'}`;
-  $('pLL').textContent = ll; $('pRegSub').textContent = `${PL.name} · ${ll}`; $('pCoord').innerHTML = `${PL.name.toUpperCase()} · ${PL.designation || ''}<br>${ll}`;
+  $('pLL').textContent = ll; $('pRegSub').textContent = `${PL.name} · ${ll}`;
+  // Имя и обозначение планеты — из сценария брифинга; в страницу идут как текст, а не как разметка.
+  $('pCoord').replaceChildren(document.createTextNode(`${PL.name.toUpperCase()} · ${PL.designation || ''}`), document.createElement('br'), document.createTextNode(ll));
 }
 /* Склейки кадров планеты — «монитор меняет разрешение»: кадр рассыпается на крупные пиксели, меняется в самой
    грубой точке и собирается обратно. В отдельный буфер планета рисуется только на время перехода — в остальное

@@ -126,6 +126,19 @@ const uploadAvatar = multer({
     fileFilter: imageFileFilter
 });
 
+// Удаляет файл аватара с диска, если на него больше не ссылается ни один профиль. Удаляются только
+// файлы, загруженные как аватары (имя вида avatar_… выдаёт multer): .gitkeep и чужие файлы не трогаются.
+function removeAvatarFileIfUnused(avatarPath, done = () => {}) {
+    if (typeof avatarPath !== 'string') return done();
+    const name = path.basename(avatarPath);
+    if (!/^avatar_[\w.-]+\.(jpe?g|png|gif|webp)$/i.test(name)) return done();
+    db.get('SELECT COUNT(*) AS count FROM pilot_profiles WHERE avatar_path = ?', [avatarPath], (err, row) => {
+        if (err || !row || row.count > 0) return done();
+        try { fs.unlinkSync(path.join(__dirname, 'assets/images/avatars', name)); } catch {}
+        done();
+    });
+}
+
 // Загрузка музыки для плейлистов тем.
 const musicStorage = multer.diskStorage({
     destination: (req, file, cb) => {
@@ -325,7 +338,11 @@ app.use(express.static(path.join(__dirname, 'public')));
 // ====== Сессии ======
 // SameSite=lax по умолчанию (защита от CSRF для запросов с других сайтов).
 // secure=true при HTTPS. В режиме HTTP-разработки (ALLOW_HTTP=1) cookie не secure.
+// Хранилище создаётся явно (тот же MemoryStore, что express-session завёл бы сам) — по нему
+// находятся и завершаются сессии пользователя при смене пароля и удалении.
+const sessionStore = new session.MemoryStore();
 app.use(session({
+    store: sessionStore,
     secret: config.SESSION_SECRET,
     resave: false,
     saveUninitialized: false,
@@ -339,6 +356,21 @@ app.use(session({
     name: 'sessionId'
 }));
 app.use(Logger.request);
+
+// Завершает все сессии пользователя, кроме заданной (текущей): их cookie перестают проходить
+// проверку авторизации. Ошибки хранилища не мешают ответу — сессии истекут по maxAge.
+function destroyUserSessions(userId, exceptSessionId, done) {
+    sessionStore.all((err, sessions) => {
+        if (!err && sessions) {
+            Object.keys(sessions).forEach(sid => {
+                if (sid !== exceptSessionId && sessions[sid] && Number(sessions[sid].userId) === Number(userId)) {
+                    sessionStore.destroy(sid, () => {});
+                }
+            });
+        }
+        done();
+    });
+}
 
 // ====== Защита от CSRF через проверку Origin/Referer ======
 // Для state-changing запросов (POST/PUT/PATCH/DELETE) с разрешённых origin'ов.
@@ -1329,9 +1361,14 @@ pilotRoutes.delete('/pilot-profiles/:slot_number', requireAuth, (req, res) => {
         return res.status(400).json({ message: 'Номер слота должен быть от 1 до 3' });
     }
     
-    db.run('DELETE FROM pilot_profiles WHERE user_id = ? AND slot_number = ?', [userId, slot_number], function(err) {
+    db.get('SELECT avatar_path FROM pilot_profiles WHERE user_id = ? AND slot_number = ?', [userId, slot_number], (err, profile) => {
         if (err) return res.status(500).json({ message: 'Ошибка удаления профиля' });
-        res.json({ message: 'Профиль удален' });
+
+        db.run('DELETE FROM pilot_profiles WHERE user_id = ? AND slot_number = ?', [userId, slot_number], function(err) {
+            if (err) return res.status(500).json({ message: 'Ошибка удаления профиля' });
+            // Файл аватара уходит вместе с профилем
+            removeAvatarFileIfUnused(profile && profile.avatar_path, () => res.json({ message: 'Профиль удален' }));
+        });
     });
 });
 
@@ -1378,12 +1415,17 @@ pilotRoutes.post('/pilot-profiles/upload-avatar/:slot_number', requireAuth, uplo
 
     const avatarPath = `/assets/images/avatars/${req.file.filename}`;
 
-    db.run('UPDATE pilot_profiles SET avatar_path = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND slot_number = ?',
-        [avatarPath, userId, slot_number],
-        function(err) {
-            if (err) return res.status(500).json({ message: 'Ошибка сохранения аватара' });
-            res.json({ message: 'Аватар загружен', avatar_path: avatarPath });
-        });
+    db.get('SELECT avatar_path FROM pilot_profiles WHERE user_id = ? AND slot_number = ?', [userId, slot_number], (err, previous) => {
+        if (err) return res.status(500).json({ message: 'Ошибка сохранения аватара' });
+
+        db.run('UPDATE pilot_profiles SET avatar_path = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND slot_number = ?',
+            [avatarPath, userId, slot_number],
+            function(err) {
+                if (err) return res.status(500).json({ message: 'Ошибка сохранения аватара' });
+                // Прежний аватар этого слота заменён — его файл больше никому не нужен
+                removeAvatarFileIfUnused(previous && previous.avatar_path, () => res.json({ message: 'Аватар загружен', avatar_path: avatarPath }));
+            });
+    });
 });
 
 app.use('/api', pilotRoutes);
@@ -1688,7 +1730,8 @@ adminRoutes.post('/change-password', adminMiddleware, validateBody({
         
         db.run('UPDATE users SET password = ? WHERE id = ?', [hashed, userId], function(err) {
             if (err) return res.status(500).json({ message: 'Ошибка обновления' });
-            res.json({ message: 'Пароль обновлен' });
+            // Пароль сменили — остальные сессии пользователя завершаются (текущая остаётся: это сессия того, кто меняет).
+            destroyUserSessions(userId, req.sessionID, () => res.json({ message: 'Пароль обновлен' }));
         });
     } catch {
         res.status(500).json({ message: 'Ошибка сервера' });
@@ -1698,50 +1741,49 @@ adminRoutes.post('/change-password', adminMiddleware, validateBody({
 adminRoutes.delete('/delete-user/:userId', adminMiddleware, (req, res) => {
     const { userId } = req.params;
     
-    db.serialize(() => {
-        db.run('BEGIN TRANSACTION');
-        
-        db.run('DELETE FROM dialogue_progress WHERE user_id = ?', [userId], (err) => {
-            if (err) {
-                db.run('ROLLBACK');
-                return res.status(500).json({ message: 'Ошибка удаления прогресса' });
-            }
-            
-            db.run('DELETE FROM user_choices WHERE user_id = ?', [userId], (err) => {
-                if (err) {
-                    db.run('ROLLBACK');
-                    return res.status(500).json({ message: 'Ошибка удаления выборов' });
+    // Аватары пилотов этого пользователя: файлы удаляются после commit, когда строки профилей уже ушли.
+    db.all('SELECT avatar_path FROM pilot_profiles WHERE user_id = ? AND avatar_path IS NOT NULL', [userId], (err, avatars) => {
+        if (err) return res.status(500).json({ message: 'Ошибка получения профилей' });
+
+        // Каскады внешних ключей в этой базе не действуют (PRAGMA foreign_keys нигде не включается),
+        // поэтому всё, что принадлежит пользователю, удаляется явно — иначе оставались пилоты
+        // с файлами аватаров, настройки, отношения и отметки о просмотре брифингов.
+        const removals = [
+            ['DELETE FROM dialogue_progress WHERE user_id = ?', 'Ошибка удаления прогресса'],
+            ['DELETE FROM user_choices WHERE user_id = ?', 'Ошибка удаления выборов'],
+            ['DELETE FROM dialogue_repeats WHERE user_id = ?', 'Ошибка удаления повторов'],
+            ['DELETE FROM dialogue_access WHERE user_id = ?', 'Ошибка удаления доступа'],
+            ['DELETE FROM user_relations WHERE user_id = ?', 'Ошибка удаления отношений'],
+            ['DELETE FROM briefing_views WHERE user_id = ?', 'Ошибка удаления просмотров брифингов'],
+            ['DELETE FROM user_settings WHERE user_id = ?', 'Ошибка удаления настроек'],
+            ['DELETE FROM pilot_profiles WHERE user_id = ?', 'Ошибка удаления пилотов'],
+            ['DELETE FROM users WHERE id = ?', 'Ошибка удаления пользователя']
+        ];
+        const fail = message => {
+            db.run('ROLLBACK');
+            res.status(500).json({ message });
+        };
+        const deleted = () => res.json({ message: 'Пользователь удален' });
+
+        db.serialize(() => {
+            db.run('BEGIN TRANSACTION');
+            const step = i => {
+                if (i < removals.length) {
+                    return db.run(removals[i][0], [userId], (err) => (err ? fail(removals[i][1]) : step(i + 1)));
                 }
-                
-                db.run('DELETE FROM dialogue_repeats WHERE user_id = ?', [userId], (err) => {
-                    if (err) {
-                        db.run('ROLLBACK');
-                        return res.status(500).json({ message: 'Ошибка удаления повторов' });
-                    }
-                    
-                    db.run('DELETE FROM dialogue_access WHERE user_id = ?', [userId], (err) => {
-                        if (err) {
-                            db.run('ROLLBACK');
-                            return res.status(500).json({ message: 'Ошибка удаления доступа' });
-                        }
-                        
-                        db.run('DELETE FROM users WHERE id = ?', [userId], function(err) {
-                            if (err) {
-                                db.run('ROLLBACK');
-                                return res.status(500).json({ message: 'Ошибка удаления пользователя' });
-                            }
-                            
-                            db.run('COMMIT', (err) => {
-                                if (err) {
-                                    db.run('ROLLBACK');
-                                    return res.status(500).json({ message: 'Ошибка коммита' });
-                                }
-                                res.json({ message: 'Пользователь удален' });
-                            });
-                        });
+                db.run('COMMIT', (err) => {
+                    if (err) return fail('Ошибка коммита');
+                    // Сессии удалённого пользователя завершаются: иначе его cookie и дальше проходит проверку авторизации.
+                    destroyUserSessions(userId, null, () => {
+                        let left = avatars.length;
+                        if (!left) return deleted();
+                        avatars.forEach(row => removeAvatarFileIfUnused(row.avatar_path, () => {
+                            if (--left === 0) deleted();
+                        }));
                     });
                 });
-            });
+            };
+            step(0);
         });
     });
 });
@@ -1913,7 +1955,15 @@ adminRoutes.get('/user-progress', adminMiddleware, (req, res) => {
                 userProgressMap[key] = p;
             });
             
-            const users = [...new Set(progress.map(p => ({ id: p.user_id, username: p.username })))];
+            // Игроки без повторов: строк прогресса у него несколько (по частоте), а Set по новым объектам дубли не убирал.
+            const users = [];
+            const seenUsers = new Set();
+            progress.forEach(p => {
+                if (!seenUsers.has(p.user_id)) {
+                    seenUsers.add(p.user_id);
+                    users.push({ id: p.user_id, username: p.username });
+                }
+            });
             
             users.forEach(user => {
                 frequencies.forEach(freq => {

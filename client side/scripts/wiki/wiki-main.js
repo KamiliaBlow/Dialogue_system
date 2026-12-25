@@ -83,6 +83,13 @@ const wiki = {
         this.byTitle = new Map();
         this.entries.forEach(e => {
             e.plain = plainText(e.body);
+            // Строки для поиска считаются один раз: иначе каждое нажатие в поле поиска заново
+            // нормализует полный текст всех записей. Поля записей после загрузки на месте не меняются —
+            // правки приходят новыми объектами через setEntries.
+            const names = (e.file?.contents || []).flatMap(c => c.names);
+            e.searchAll = normalize([e.title, e.subtitle, e.category, e.author, e.plain, ...names].join(' '));
+            e.titleNorm = normalize(e.title);
+            e.plainLower = e.plain.toLowerCase().replace(/ё/g, 'е');
             // Имена модулей и персонажей могут совпасть с понятием — ссылка ведёт на понятие.
             const key = normalize(e.title);
             if (!this.byTitle.has(key) || e.section === 'terms') this.byTitle.set(key, e);
@@ -315,15 +322,18 @@ const wiki = {
         if (!query) return this.render();
         const words = query.split(' ');
         const found = this.entries.map(e => {
-            const title = normalize(e.title);
+            const title = e.titleNorm;
             const names = (e.file?.contents || []).flatMap(c => c.names);
-            const all = normalize([e.title, e.subtitle, e.category, e.author, e.plain, ...names].join(' '));
+            const all = e.searchAll;
             if (!words.every(w => all.includes(w))) return null;
             const inModule = names.filter(n => words.every(w => normalize(n).includes(w))).slice(0, 3);
             return { e, inModule, rank: title === query ? 0 : title.startsWith(query) ? 1 : words.every(w => title.includes(w)) ? 2 : 3 };
         }).filter(Boolean).sort((a, b) => a.rank - b.rank);
 
         this.hidePeek();
+        // Рамки портретов уходят вместе с содержимым — их наблюдатели больше не нужны (как в render()).
+        this.unwatch.forEach(off => off());
+        this.unwatch = [];
         this.renderNav();
         view.innerHTML = `
             <header class="wiki-head"><div><h1>Поиск</h1><p>${found.length ? `Найдено записей: ${found.length}` : 'Ничего не нашлось. Попробуйте другое слово или его часть.'}</p></div></header>
@@ -334,7 +344,7 @@ const wiki = {
     },
     snippet(e, words) {
         if (e.subtitle && (words.some(w => normalize(e.subtitle).includes(w)) || !e.plain)) return e.subtitle;
-        const at = Math.max(0, ...words.map(w => e.plain.toLowerCase().replace(/ё/g, 'е').indexOf(w)));
+        const at = Math.max(0, ...words.map(w => e.plainLower.indexOf(w)));
         const from = Math.max(0, at - 60);
         return `${from ? '…' : ''}${e.plain.slice(from, from + 200)}${e.plain.length > from + 200 ? '…' : ''}`;
     },

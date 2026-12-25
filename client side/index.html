@@ -636,6 +636,9 @@
             assemblyCodeOverlay.appendChild(container);
 
             const interval = setInterval(() => {
+                // Контейнер уже убран из DOM (вытеснен новыми): его интервал больше ничего не рисует,
+                // иначе он до своего случайного завершения впустую добавлял строки в отсоединённый узел.
+                if (!container.isConnected) { clearInterval(interval); return; }
                 addAssemblyCodeLine(container);
                 
                 if (Math.random() < 0.05) {

@@ -825,9 +825,6 @@ function currentConversation(resetCount = false) {
         }
     }
     
-    // Сохраняем начальное состояние диалога
-    state.initialDialogue = JSON.parse(JSON.stringify(state.currentDialogue));
-    
     // Скрываем кнопку "Прослушать передачу"
     $('#start-transmission').addClass('hidden');
     
@@ -2161,10 +2158,26 @@ function typeText(text, element, characterVoice, characterName, onComplete = nul
     // Объявление skipTyping всплывает, поэтому ссылка валидна уже здесь.
     state.skipCurrentTyping = skipTyping;
 
+    // Задержки отсчитываются от общего графика, а не от прошлого таймера: таймеры браузера
+    // опаздывают на несколько мс, и за реплику это копилось бы в заметный отрыв от озвучки.
+    // Вкладка была в фоне (таймеры замедлены) — график сдвигается, без пулемётной очереди букв.
+    // График заводится до раннего return ниже: в режиме бипов печать стартует из then(bufferPromise)
+    // уже после выхода из функции, и необъявленная переменная останавливала цепочку после первого символа.
+    let nextAt = null;
+    function schedule(fn, delay) {
+        const now = performance.now();
+        if (nextAt === null || now - nextAt > 250) nextAt = now;
+        nextAt += delay;
+        state.typingTimeout = setTimeout(fn, Math.max(0, nextAt - now));
+    }
+
     const voiceBufferPromise = (voiceMode === 'typing') ? voiceData.audioBufferPromise : null;
     
     if (voiceMode === 'typing' && voiceBufferPromise) {
         voiceBufferPromise.then(buffer => {
+            // Пока грузился звук, реплику уже пропустили, остановили диалог или начали другую:
+            // её цепочка печати не должна стартовать поверх текущей реплики (и завершать её второй раз).
+            if (state.skipCurrentTyping !== skipTyping) return;
             if (buffer) {
                 debug('Voice buffer ready, starting typing');
             } else {
@@ -2188,17 +2201,6 @@ function typeText(text, element, characterVoice, characterName, onComplete = nul
         }
     }
     
-    // Задержки отсчитываются от общего графика, а не от прошлого таймера: таймеры браузера
-    // опаздывают на несколько мс, и за реплику это копилось бы в заметный отрыв от озвучки.
-    // Вкладка была в фоне (таймеры замедлены) — график сдвигается, без пулемётной очереди букв.
-    let nextAt = null;
-    function schedule(fn, delay) {
-        const now = performance.now();
-        if (nextAt === null || now - nextAt > 250) nextAt = now;
-        nextAt += delay;
-        state.typingTimeout = setTimeout(fn, Math.max(0, nextAt - now));
-    }
-
     function typing(voiceBuffer) {
         const isGlitchActive = glitchEffects.isActive && getCurrentFrequency() === 'PER';
 

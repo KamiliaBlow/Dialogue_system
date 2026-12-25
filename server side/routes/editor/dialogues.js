@@ -405,9 +405,10 @@ router.post('/conversations', (req, res) => {
                 if (err) return res.status(500).json({ message: 'Ошибка получения выборов' });
                 
                 if (choices.length > 0) {
-                    const targetBranches = choices
+                    // Ветки, куда вели ответы этого выбора (повторы не повторяем)
+                    const targetBranches = [...new Set(choices
                         .filter(ch => ch.target_branch)
-                        .map(ch => ch.target_branch);
+                        .map(ch => ch.target_branch))];
                     
                     const deleteBranches = () => {
                         let completed = 0;
@@ -419,20 +420,53 @@ router.post('/conversations', (req, res) => {
                         }
                         
                         targetBranches.forEach(branchId => {
-                            db.run('DELETE FROM conversations WHERE dialogue_id = ? AND branch_id = ?', 
-                                [conv.dialogue_id, branchId], (err) => {
-                                    if (err) Logger.error('Error deleting conversations in branch:', err);
-                                    
-                                    db.run('DELETE FROM conversation_branches WHERE dialogue_id = ? AND branch_id = ?', 
-                                        [conv.dialogue_id, branchId], (err) => {
-                                            if (err) Logger.error('Error deleting branch:', err);
-                                            completed++;
-                                            if (completed === total) {
-                                                deleteChoicesAndConversation();
-                                            }
-                                        });
+                            const branchDone = () => {
+                                completed++;
+                                if (completed === total) {
+                                    deleteChoicesAndConversation();
+                                }
+                            };
+                            
+                            // «main» — основная ветка диалога, её не трогаем
+                            if (branchId === 'main') return branchDone();
+                            
+                            // Ветка уходит только если её больше никто не использует: чужие ответы с тем же переходом,
+                            // единые продолжения и переходы других веток. Иначе вместе с репликой стирались чужие реплики.
+                            db.get(`SELECT (SELECT COUNT(*) FROM choice_options co JOIN conversations c ON c.id = co.conversation_id
+                                          WHERE c.dialogue_id = ? AND co.target_branch = ? AND co.conversation_id != ?)
+                                     + (SELECT COUNT(*) FROM conversations
+                                          WHERE dialogue_id = ? AND continue_branch = ? AND id != ?)
+                                     + (SELECT COUNT(*) FROM conversation_branches
+                                          WHERE dialogue_id = ? AND next_branch = ?) AS refs`,
+                                [conv.dialogue_id, branchId, conversationId,
+                                 conv.dialogue_id, branchId, conversationId,
+                                 conv.dialogue_id, branchId],
+                                (err, row) => {
+                                    if (err || !row || row.refs > 0) return branchDone();
+                                    deleteBranch(branchId, branchDone);
                                 });
                         });
+                    };
+                    
+                    // Ветка целиком: ответы её реплик, сами реплики (варианты реплик — триггером), запись ветки.
+                    // Каскады внешних ключей в базе не включены, поэтому ответы удаляются явно.
+                    const deleteBranch = (branchId, done) => {
+                        db.run(`DELETE FROM choice_options WHERE conversation_id IN
+                                   (SELECT id FROM conversations WHERE dialogue_id = ? AND branch_id = ?)`,
+                            [conv.dialogue_id, branchId], (err) => {
+                                if (err) Logger.error('Error deleting choices in branch:', err);
+                                
+                                db.run('DELETE FROM conversations WHERE dialogue_id = ? AND branch_id = ?', 
+                                    [conv.dialogue_id, branchId], (err) => {
+                                        if (err) Logger.error('Error deleting conversations in branch:', err);
+                                        
+                                        db.run('DELETE FROM conversation_branches WHERE dialogue_id = ? AND branch_id = ?', 
+                                            [conv.dialogue_id, branchId], (err) => {
+                                                if (err) Logger.error('Error deleting branch:', err);
+                                                done();
+                                            });
+                                    });
+                            });
                     };
                     
                     const deleteChoicesAndConversation = () => {

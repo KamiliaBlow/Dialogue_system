@@ -67,6 +67,8 @@ class DialogueTreeVisualizer {
         };
         // Перемычки связей: edgeKey → [{ dx, dy }] от нижней середины исходной реплики.
         this.edgePoints = {};
+        // Первая реплика каждой ветки (ключ — branch_id как есть); пересчитывается в buildGraph.
+        this.firstConversationByBranch = new Map();
         
         // Поиск по нодам: совпадения — массив id вида conv_<id>, currentIndex — текущий результат.
         this.searchState = {
@@ -203,14 +205,39 @@ class DialogueTreeVisualizer {
             conversationsByBranch.get(branchId).push(conv);
         });
         
+        const bySortOrder = (a, b) => (a.sort_order || 0) - (b.sort_order || 0);
         conversationsByBranch.forEach((convs, branchId) => {
-            convs.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+            convs.sort(bySortOrder);
+        });
+        
+        // Индексы вместо поиска по всему массиву на каждой реплике и каждом выборе. Ключи те же,
+        // что сравнивали find/filter (без приведения типов), порядок внутри групп — исходный,
+        // поэтому состав и порядок результатов не меняются.
+        const groupBy = (items, keyOf) => {
+            const groups = new Map();
+            items.forEach(item => {
+                const key = keyOf(item);
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(item);
+            });
+            return groups;
+        };
+        const characterById = new Map();
+        this.data.characters.forEach(c => { if (!characterById.has(c.id)) characterById.set(c.id, c); });
+        const choicesByConversation = groupBy(this.data.choices, ch => ch.conversation_id);
+        const variantsByConversation = groupBy(this.data.variants, v => String(v.conversation_id));
+        // Реплики по branch_id как есть, без подстановки 'main': так фильтровали isFirstInBranch
+        // и цели выбора. Группы отсортированы — первая реплика ветки берётся из готового порядка.
+        const conversationsByRawBranch = groupBy(this.data.conversations, c => c.branch_id);
+        conversationsByRawBranch.forEach((convs, branchId) => {
+            convs.sort(bySortOrder);
+            this.firstConversationByBranch.set(branchId, convs[0]);
         });
         
         this.data.conversations.forEach(conv => {
-            const char = this.data.characters.find(c => c.id === conv.character_id);
-            const choices = this.data.choices.filter(ch => ch.conversation_id === conv.id);
-            const variants = this.data.variants.filter(v => String(v.conversation_id) === String(conv.id));
+            const char = characterById.get(conv.character_id);
+            const choices = choicesByConversation.get(conv.id) || [];
+            const variants = variantsByConversation.get(String(conv.id)) || [];
             
             const nodeData = {
                 id: `conv_${conv.id}`,
@@ -237,9 +264,9 @@ class DialogueTreeVisualizer {
         });
         
         this.buildSequentialEdges(conversationsByBranch);
-        this.buildChoiceEdges();
+        this.buildChoiceEdges(conversationsByRawBranch);
         this.buildJumpEdges(conversationsByBranch);
-        this.buildContinueEdges(conversationsByBranch);
+        this.buildContinueEdges(conversationsByBranch, choicesByConversation);
     }
 
     // Переход ветки (сведённые ноды): последняя реплика ветки → первая реплика ветки перехода.
@@ -286,14 +313,14 @@ class DialogueTreeVisualizer {
     // Единое продолжение выбора: конец каждой ветки ответа → первая реплика общей ветки.
     // Ответ без своей ветки ведёт в продолжение прямо от реплики с выбором (подпись — текст ответа).
     // Ветка, которая сама кончается выбором, продолжение не получает — так же, как в терминале.
-    buildContinueEdges(conversationsByBranch) {
+    buildContinueEdges(conversationsByBranch, choicesByConversation) {
         this.data.conversations.forEach(conv => {
             const cont = conv.continue_branch;
             const contConvs = cont ? conversationsByBranch.get(cont) : null;
             if (!contConvs?.length) return;
             const targetId = `conv_${contConvs[0].id}`;
             if (this.nodes.has(targetId)) this.nodes.get(targetId).isContinuation = true;
-            const choices = this.data.choices.filter(ch => ch.conversation_id === conv.id);
+            const choices = choicesByConversation.get(conv.id) || [];
             const sources = new Map();   // id ноды-источника → подписи
             const addSource = (id, label) => {
                 if (!sources.has(id)) sources.set(id, []);
@@ -350,16 +377,13 @@ class DialogueTreeVisualizer {
         });
     }
     
-    buildChoiceEdges() {
+    buildChoiceEdges(conversationsByRawBranch) {
         this.data.choices.forEach(choice => {
             if (choice.target_branch) {
                 const sourceId = `conv_${choice.conversation_id}`;
-                const targetConvs = this.data.conversations.filter(
-                    c => c.branch_id === choice.target_branch
-                );
+                const targetConvs = conversationsByRawBranch.get(choice.target_branch);
                 
-                if (targetConvs.length > 0) {
-                    targetConvs.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+                if (targetConvs?.length) {
                     const targetId = `conv_${targetConvs[0].id}`;
                     
                     if (this.nodes.has(sourceId) && this.nodes.has(targetId)) {
@@ -702,10 +726,17 @@ class DialogueTreeVisualizer {
             return;
         }
         
-        this.nodes.forEach((nodeData, id) => {
+        // Сначала вставляются все ноды, только потом измеряются: чтение offsetHeight после каждой
+        // вставки заставляло браузер пересчитывать раскладку на каждой ноде. Ноды позиционируются
+        // абсолютно и не зависят друг от друга, поэтому высоты получаются те же.
+        const appended = [];
+        this.nodes.forEach((nodeData) => {
             const nodeEl = this.createNodeElement(nodeData);
             this.nodesContainer.appendChild(nodeEl);
-            // offsetHeight не зависит от масштаба дерева; 0 — дерево скрыто, берём стандартную высоту.
+            appended.push([nodeData, nodeEl]);
+        });
+        // offsetHeight не зависит от масштаба дерева; 0 — дерево скрыто, берём стандартную высоту.
+        appended.forEach(([nodeData, nodeEl]) => {
             nodeData.height = nodeEl.offsetHeight || nodeData.height || null;
         });
     }
@@ -782,11 +813,10 @@ class DialogueTreeVisualizer {
     }
     
     isFirstInBranch(nodeData) {
-        const branchConvs = this.data.conversations
-            .filter(c => c.branch_id === nodeData.branchId)
-            .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
-        
-        return branchConvs.length > 0 && branchConvs[0].id === nodeData.conversationId;
+        // Первая реплика ветки посчитана в buildGraph — фильтровать и сортировать все реплики
+        // на каждую ноду не нужно. Сравнение то же: branch_id как есть, без подстановки 'main'.
+        const first = this.firstConversationByBranch.get(nodeData.branchId);
+        return first !== undefined && first.id === nodeData.conversationId;
     }
     
     hasIncomingEdges(nodeData) {
@@ -1333,10 +1363,14 @@ class DialogueTreeVisualizer {
         this.searchState.currentIndex = this.searchState.matches.length > 0 ? 0 : -1;
         this.updateSearchCounter();
         
-        // Ноды пересобираются, чтобы классы совпадений появились сразу у всех.
-        this.renderNodes();
+        // Ноды пересобираются, чтобы классы совпадений появились сразу у всех. При первом совпадении
+        // сборка одна: выделение ставится до неё, затем камера наводится (focusOnNode не выбирает).
         if (this.searchState.matches.length > 0) {
+            this.state.selectedNodeId = this.searchState.matches[0];
+            this.renderNodes();
             this.focusOnNode(this.searchState.matches[0]);
+        } else {
+            this.renderNodes();
         }
     }
     
@@ -1364,6 +1398,8 @@ class DialogueTreeVisualizer {
         // Заворот по кругу: после последнего совпадения — первое и наоборот.
         const nextIndex = ((index % total) + total) % total;
         this.searchState.currentIndex = nextIndex;
+        // Одна пересборка: выделение ставится до неё, затем камера наводится без повторной сборки.
+        this.state.selectedNodeId = this.searchState.matches[nextIndex];
         this.renderNodes();
         this.focusOnNode(this.searchState.matches[nextIndex]);
         this.updateSearchCounter();
@@ -1416,6 +1452,7 @@ class DialogueTreeVisualizer {
         }
     }
     
+    // Камера на ноду. Выделение не ставит: поиск задал его до пересборки нод, чтобы собрать их один раз.
     focusOnNode(nodeId) {
         const nodeData = this.nodes.get(nodeId);
         if (!nodeData) return;
@@ -1427,8 +1464,6 @@ class DialogueTreeVisualizer {
         this.state.panX = targetX;
         this.state.panY = targetY;
         this.updateTransform();
-        
-        this.selectNode(nodeId);
     }
     
     destroy() {

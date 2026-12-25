@@ -116,7 +116,11 @@ function editorRoutes(db) {
     const one = (id, cb) => db.get('SELECT * FROM briefings WHERE id = ?', [id], cb);
 
     r.get('/briefings', (req, res) => {
-        db.all(`SELECT b.*, (SELECT COUNT(*) FROM briefing_views v WHERE v.briefing_id = b.id) AS listeners,
+        // Сценарий не читается: списку он не нужен, а с b.* каждый брифинг тащил бы его из базы
+        // целиком (карта высот — десятки-сотни КБ), чтобы сразу выбросить. Набор полей тот же.
+        db.all(`SELECT b.id, b.title, b.code, b.client, b.allowed_users, b.is_active, b.sort_order,
+                       b.version, b.created_at, b.updated_at,
+                       (SELECT COUNT(*) FROM briefing_views v WHERE v.briefing_id = b.id) AS listeners,
                        length(b.scenario) AS size FROM briefings b ORDER BY b.sort_order, b.id`, (err, rows) => {
             if (err) return res.status(500).json({ message: 'Ошибка получения брифингов' });
             res.json({ briefings:rows.map(b => Object.assign(rowOut(b), { listeners:b.listeners, size:b.size })) });
