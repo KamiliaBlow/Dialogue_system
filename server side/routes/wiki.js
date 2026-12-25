@@ -25,6 +25,7 @@ const IMAGE_DIR = path.join(ASSETS_DIR, 'images', 'wiki');
 const IMAGE_PREFIX = '/assets/images/wiki/';
 const LCP_NAME = /^lcp_[a-f0-9]{32}\.lcp$/;
 const IMAGE_NAME = /^wiki_[a-f0-9]{32}\.(jpe?g|png|gif|webp)$/;
+const BODY_IMAGES = /wiki_[a-f0-9]{32}\.(?:jpe?g|png|gif|webp)/g;   // картинки внутри текста: ![Подпись](wiki_….png)
 const MAX_LCP_MB = 50;
 const MAX_IMAGE_MB = 8;
 const MAX_BODY = 60000;                        // символов в тексте записи
@@ -201,15 +202,19 @@ function editorRoutes(db) {
             await removeFile(path.join(LCP_DIR, row.file_key));
         }
         const image = path.posix.basename(row.image || '');
-        if (IMAGE_NAME.test(image) && !await one(db, 'SELECT 1 FROM wiki_entries WHERE image = ?', [row.image])) {
+        if (IMAGE_NAME.test(image) && !await one(db, 'SELECT 1 FROM wiki_entries WHERE image = ? OR instr(body, ?) > 0', [row.image, image])) {
             await removeFile(path.join(IMAGE_DIR, image));
         }
+        // Картинку из текста могли вырезать, чтобы вставить в другую запись: не удаляем сразу, а даём сутки
+        // (отсчёт — от даты файла) — потом лишнее уберёт sweepOrphans.
+        const now = new Date();
+        for (const name of new Set(row.body.match(BODY_IMAGES))) await fs.promises.utimes(path.join(IMAGE_DIR, name), now, now).catch(() => {});
     }
 
     // Загруженное, но так и не сохранённое в запись (окно правки закрыли) — старше суток удаляется.
     async function sweepOrphans() {
-        const rows = await all(db, 'SELECT file_key, image FROM wiki_entries');
-        const used = new Set(rows.flatMap(row => [row.file_key, path.posix.basename(row.image || '')]));
+        const rows = await all(db, 'SELECT file_key, image, body FROM wiki_entries');
+        const used = new Set(rows.flatMap(row => [row.file_key, path.posix.basename(row.image || ''), ...(row.body.match(BODY_IMAGES) || [])]));
         for (const [dir, pattern] of [[LCP_DIR, LCP_NAME], [IMAGE_DIR, IMAGE_NAME]]) {
             for (const name of await fs.promises.readdir(dir)) {
                 if (!pattern.test(name) || used.has(name)) continue;
@@ -286,6 +291,7 @@ function editorRoutes(db) {
             await removeFile(file.path);
             throw new UserError('Файл не является корректным изображением');
         }
+        sweepOrphans().catch(error => Logger.warn('wiki sweep:', error.message));
         res.json({ path: IMAGE_PREFIX + file.filename });
     }));
 

@@ -306,7 +306,7 @@ const wiki = {
             if (target) return `<a class="wiki-link" href="${this.hashOf(target)}" data-peek="${target.id}">${esc(label)}</a>`;
             // Записи ещё нет: игроку — обычный текст, админу — ссылка на создание.
             return this.isAdmin ? `<a class="wiki-link is-missing" href="#new/terms" data-new="${attr(title)}" title="Такой записи нет — создать понятие">${esc(label)}</a>` : esc(label);
-        });
+        }, `${SERVER}/assets/images/wiki/`);
     },
 
     // ---------- поиск ----------

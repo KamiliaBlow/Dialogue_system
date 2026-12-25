@@ -3,11 +3,14 @@
 //   ## Заголовок   **жирный**   *курсив*   ~~зачёркнутый~~   `моно`   > цитата   ---
 //   - список, 1. список (вложенность — отступом), | таблица | таблица |
 //   [текст](https://…)   [[Название записи]]   [[Название записи|текст в нужном падеже]]
+//   ![Подпись](wiki_….png) отдельной строкой — картинка с подписью; {слева} или {справа} в конце — в обтекании
 //
 // Любой текст экранируется, адреса — только http(s): вставить свой HTML нельзя.
+// Картинки — только загруженные в вики (имя файла выдаёт сервер), чужие адреса не подставить.
 import { escapeHtml, escapeAttr } from '../escape-utils.js';
 
 const INLINE = /`([^`\n]+)`|\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\*\*(.+?)\*\*|(?<![\p{L}\d*])\*(\S(?:.*?\S)?)\*(?![\p{L}\d*])|~~(.+?)~~/gu;
+const FIGURE = /^\s*!\[(.*)\]\((wiki_[a-f0-9]{32}\.(?:jpe?g|png|gif|webp))\)\s*(?:\{(слева|справа)\})?\s*$/;
 const LIST_ITEM = /^(\s*)(?:([-•*])|(\d+)[.)])\s+(.*)$/;
 
 // Одинаковый вид для поиска и ссылок: регистр, ё/е и лишние пробелы не важны.
@@ -54,7 +57,17 @@ function table(lines, link) {
     return `<div class="wiki-table"><table>${head}<tbody>${body}</tbody></table></div>`;
 }
 
-export function renderMarkup(text, link) {
+// Подпись нумерует CSS («Рис. 1.»): счёт идёт по порядку картинок с подписями в записи.
+function figure([, caption, file, side], link, images) {
+    const src = escapeAttr(images + file);
+    const text = caption.trim();
+    const className = side ? ` class="is-${side === 'слева' ? 'left' : 'right'}"` : '';
+    return `<figure${className}><a href="${src}" target="_blank" rel="noopener" title="Открыть в полном размере"><img src="${src}" alt="${escapeAttr(plainText(text))}"></a>${
+        text ? `<figcaption>${inline(text, link)}</figcaption>` : ''}</figure>`;
+}
+
+// images — адрес папки с картинками вики.
+export function renderMarkup(text, link, images) {
     const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n');
     const out = [];
     let i = 0;
@@ -64,18 +77,20 @@ export function renderMarkup(text, link) {
         return lines.slice(from, i);
     };
     const special = line => !line.trim() || /^#{1,4}\s/.test(line) || /^\s*-{3,}\s*$/.test(line)
-        || /^>/.test(line) || /^\s*\|/.test(line) || LIST_ITEM.test(line);
+        || /^>/.test(line) || /^\s*\|/.test(line) || LIST_ITEM.test(line) || FIGURE.test(line);
 
     while (i < lines.length) {
         const line = lines[i];
         const heading = /^(#{1,4})\s+(.*)$/.exec(line);
+        const picture = FIGURE.exec(line);
         if (!line.trim()) i++;
         else if (heading) {
             const level = Math.max(2, heading[1].length);          // h1 — название записи
             out.push(`<h${level}>${inline(heading[2].trim(), link)}</h${level}>`);
             i++;
-        } else if (/^\s*-{3,}\s*$/.test(line)) { out.push('<hr>'); i++; }
-        else if (/^>/.test(line)) out.push(`<blockquote>${renderMarkup(take(l => /^>/.test(l)).map(l => l.replace(/^>\s?/, '')).join('\n'), link)}</blockquote>`);
+        } else if (picture) { out.push(figure(picture, link, images)); i++; }
+        else if (/^\s*-{3,}\s*$/.test(line)) { out.push('<hr>'); i++; }
+        else if (/^>/.test(line)) out.push(`<blockquote>${renderMarkup(take(l => /^>/.test(l)).map(l => l.replace(/^>\s?/, '')).join('\n'), link, images)}</blockquote>`);
         else if (/^\s*\|/.test(line)) out.push(table(take(l => /^\s*\|/.test(l)), link));
         else if (LIST_ITEM.test(line)) {
             const items = take(l => LIST_ITEM.test(l)).map(l => {
@@ -103,6 +118,7 @@ export const linkedTitles = text => [...String(text ?? '').matchAll(/\[\[([^\]|\
 
 // Текст без разметки — для поиска и коротких описаний.
 export const plainText = text => String(text ?? '')
+    .replace(new RegExp(FIGURE, 'gm'), '$1')
     .replace(/\[\[(?:[^\]|\n]+\|)?([^\]\n]+)\]\]/g, '$1')
     .replace(/\[([^\]\n]+)\]\(https?:[^)]+\)/g, '$1')
     .replace(/^\s*(?:#{1,4}|>|[-•*]|\d+[.)])\s+/gm, '')

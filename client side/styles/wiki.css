@@ -261,6 +261,7 @@ body.theme-ktb .wiki .row-theme .row-title { font-size: 27px; }
 
 .wiki-text { max-width: 72ch; font: 400 17px/1.7 var(--w-text); overflow-wrap: break-word; }
 body.theme-ktb .wiki-text { font-size: 20px; line-height: 1.6; }
+.wiki-text { display: flow-root; counter-reset: figure; }
 .wiki-text > :first-child { margin-top: 0; }
 .wiki-text > :last-child { margin-bottom: 0; }
 .wiki-text p { margin: 0 0 1em; text-wrap: pretty; }
@@ -274,6 +275,18 @@ body.theme-ktb .wiki-text { font-size: 20px; line-height: 1.6; }
 .wiki-text li::marker { color: var(--t-accent); }
 .wiki-text blockquote { margin: 0 0 1em; padding: 14px 20px; border: 1px solid var(--t-line-soft); background: var(--t-panel); }
 .wiki-text blockquote > :last-child { margin-bottom: 0; }
+/* Картинки в тексте: рамка, под ней «Рис. N.» и подпись. Подпись не шире картинки. */
+.wiki-text figure { width: fit-content; min-width: min(260px, 100%); max-width: 100%; margin: 1.8em auto; }
+.wiki-text figure > a { display: block; border: 1px solid var(--t-line); background: var(--t-panel); transition: border-color 0.18s; }
+.wiki-text figure > a:is(:hover, :focus-visible) { border-color: var(--t-accent); }
+.wiki-text figure img { display: block; max-width: 100%; max-height: 72vh; margin: 0 auto; }
+.wiki-text figcaption { contain: inline-size; margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--t-accent); color: var(--t-text); font-size: 0.88em; line-height: 1.5; counter-increment: figure; }
+.wiki-text figcaption::before { content: "Рис. " counter(figure) ". "; color: var(--t-accent-light, var(--t-text)); font-family: var(--t-font-label); font-weight: 600; }
+.wiki-text figure:is(.is-left, .is-right) { width: 44%; min-width: 0; margin-top: 0.4em; margin-bottom: 1.2em; }
+.wiki-text figure.is-left { float: left; margin-left: 0; margin-right: 28px; }
+.wiki-text figure.is-right { float: right; margin-right: 0; margin-left: 28px; }
+.wiki-text :is(h2, hr) { clear: both; }
+.wiki-text :is(blockquote, ul, ol) { display: flow-root; }
 .wiki-text hr { margin: 2em 0; border: 0; border-top: 1px solid var(--t-line); }
 .wiki-text code { padding: 1px 6px; background: var(--t-panel-2); border: 1px solid var(--t-line-soft); font: 0.9em var(--t-font-data); }
 .wiki-text a:not(.wiki-link) { color: var(--t-accent-light, var(--t-text)); text-decoration-color: var(--t-accent); text-underline-offset: 3px; }
@@ -326,7 +339,7 @@ body.theme-ktb .turn span { font-size: 20px; }
 .wiki-drop { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 18px 20px; border: 1px dashed var(--t-line); background: var(--t-panel); transition: border-color 0.15s, background-color 0.15s; overflow: hidden; }
 .wiki-drop.is-over { border-color: var(--t-accent); background: var(--t-accent-soft); }
 .wiki-drop.is-busy { pointer-events: none; }
-.wiki-drop.is-busy::after { content: ""; position: absolute; inset: auto 0 0; height: 3px; background: linear-gradient(90deg, transparent, var(--t-accent), transparent) no-repeat 0 0 / 40% 100%; animation: wikiBusy 1s linear infinite; }
+:is(.wiki-drop, .wiki-write-pane).is-busy::after { content: ""; position: absolute; inset: auto 0 0; height: 3px; background: linear-gradient(90deg, transparent, var(--t-accent), transparent) no-repeat 0 0 / 40% 100%; animation: wikiBusy 1s linear infinite; }
 @keyframes wikiBusy { from { background-position: -70% 0; } to { background-position: 170% 0; } }
 .wiki-drop img { width: 84px; height: 84px; object-fit: cover; border: 1px solid var(--t-line-soft); }
 .drop-text { flex: 1 1 260px; display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
@@ -334,7 +347,9 @@ body.theme-ktb .turn span { font-size: 20px; }
 .drop-text span { color: var(--t-dim); font: 400 14px/1.5 var(--w-text); }
 
 .wiki-write { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-top: 24px; }
-.wiki-write-pane { display: flex; flex-direction: column; }
+.wiki-write-pane { position: relative; display: flex; flex-direction: column; }
+.wiki-write-pane.is-over textarea { border-color: var(--t-accent); background: var(--t-accent-soft); }
+.wiki-write-hint { margin: 10px 0 0; color: var(--t-dim); font: 400 14px/1.5 var(--w-text); }
 .wiki-tools { display: flex; flex-wrap: wrap; gap: 6px; min-height: 32px; margin-bottom: 10px; }
 .wiki-write textarea { width: 100%; min-height: 460px; flex: 1; padding: 16px; font-size: 15px; line-height: 1.6; resize: vertical; }
 .wiki-preview { display: flex; flex-direction: column; min-width: 0; }
@@ -385,6 +400,7 @@ body.theme-ktb .turn span { font-size: 20px; }
   .wiki-letter { grid-template-columns: minmax(0, 1fr); }
   .wiki-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .entry-head.has-picture { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .wiki-text figure:is(.is-left, .is-right) { float: none; width: fit-content; min-width: min(260px, 100%); margin: 1.4em auto; }
   .entry-image { max-width: 232px; width: 100%; }
   .wiki-fields { grid-template-columns: minmax(0, 1fr); }
   .wiki-form-foot { flex-wrap: wrap; gap: 14px; }

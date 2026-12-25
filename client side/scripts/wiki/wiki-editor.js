@@ -12,8 +12,10 @@ const TOOLS = [
     { label: 'Список', prefix: '- ' },
     { label: 'Цитата', prefix: '> ' },
     { label: 'Таблица', block: '| Столбец | Столбец |\n|---|---|\n| … | … |\n' },
-    { label: '[[Ссылка]]', title: 'Ссылка на другую запись вики. Свой текст — после черты: [[Омни-сеть|в омни-сети]]', wrap: ['[[', ']]'], sample: 'Название записи' }
+    { label: '[[Ссылка]]', title: 'Ссылка на другую запись вики. Свой текст — после черты: [[Омни-сеть|в омни-сети]]', wrap: ['[[', ']]'], sample: 'Название записи' },
+    { label: 'Картинка', title: 'Вставить картинку с подписью под строкой, где стоит курсор', picture: true }
 ];
+const CAPTION = 'Подпись';
 const HAS_IMAGE = ['homebrew', 'lore', 'characters'];
 const IMAGE_HINTS = {
     homebrew: 'Обложка модуля.',
@@ -96,6 +98,8 @@ export default class WikiEditor {
                         <div class="wiki-tools" role="toolbar" aria-label="Разметка текста">${TOOLS.map((t, i) =>
                             `<button type="button" class="chip" data-tool="${i}"${t.title ? ` title="${attr(t.title)}"` : ''}>${esc(t.label)}</button>`).join('')}</div>
                         <textarea class="form-textarea" name="body" maxlength="60000" aria-label="Текст записи" placeholder="Текст записи">${esc(d.body)}</textarea>
+                        <input type="file" accept=".jpg,.jpeg,.png,.gif,.webp" multiple hidden data-pictures>
+                        <p class="wiki-write-hint">Картинки можно перетащить в текст или вставить через Ctrl+V. Чтобы текст обтекал картинку, допишите в конце её строки {слева} или {справа}.</p>
                     </div>
                     <div class="wiki-preview"><span class="wiki-preview-label">Просмотр</span><div class="wiki-text"></div></div>
                 </div>
@@ -143,7 +147,30 @@ export default class WikiEditor {
         this.$('[data-cancel]').addEventListener('click', () => this.options.onCancel());
         this.$('.wiki-tools').addEventListener('click', e => {
             const button = e.target.closest('[data-tool]');
-            if (button) this.applyTool(TOOLS[button.dataset.tool]);
+            if (!button) return;
+            const tool = TOOLS[button.dataset.tool];
+            if (tool.picture) this.$('[data-pictures]').click();
+            else this.applyTool(tool);
+        });
+        // Картинки в текст: кнопкой, перетаскиванием и из буфера обмена.
+        const pane = this.$('.wiki-write-pane');
+        const area = this.$('[name="body"]');
+        const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
+        this.$('[data-pictures]').addEventListener('change', e => { this.insertPictures([...e.target.files]); e.target.value = ''; });
+        area.addEventListener('dragover', e => { if (hasFiles(e)) { e.preventDefault(); pane.classList.add('is-over'); } });
+        area.addEventListener('dragleave', () => pane.classList.remove('is-over'));
+        area.addEventListener('drop', e => {
+            pane.classList.remove('is-over');
+            if (!hasFiles(e)) return;                // перетаскивают текст — пусть работает как обычно
+            e.preventDefault();
+            this.insertPictures([...e.dataTransfer.files]);
+        });
+        area.addEventListener('paste', e => {
+            // Word и таблицы кладут в буфер и текст, и его снимок: тогда нужен текст.
+            const files = [...e.clipboardData.files];
+            if (!files.length || e.clipboardData.getData('text/plain')) return;
+            e.preventDefault();
+            this.insertPictures(files);
         });
         form.querySelectorAll('.wiki-drop').forEach(zone => {
             const take = file => file && (zone.dataset.drop === 'lcp' ? this.uploadLcp(file) : this.uploadImage(file));
@@ -174,6 +201,10 @@ export default class WikiEditor {
             text = `${from && value[from - 1] !== '\n' ? '\n' : ''}${tool.block}`;
             select = [from + text.length, from + text.length];
         }
+        this.replaceText(start, to, text, select);
+    }
+    replaceText(start, to, text, select) {
+        const area = this.$('[name="body"]');
         area.focus();
         area.setSelectionRange(start, to);
         // execCommand сохраняет историю Ctrl+Z; если его нет — обычная вставка.
@@ -182,6 +213,24 @@ export default class WikiEditor {
             area.dispatchEvent(new Event('input', { bubbles: true }));
         }
         area.setSelectionRange(...select);
+    }
+    // Каждая картинка — отдельным абзацем после строки с курсором; подпись первой сразу выделена.
+    async insertPictures(files) {
+        const names = [];
+        for (const file of files) {
+            const result = await this.upload(this.$('.wiki-write-pane'), () => api.wiki.uploadImage(file));
+            if (result) names.push(result.path.split('/').pop());
+        }
+        if (!names.length || !this.alive) return;
+        const { value, selectionEnd } = this.$('[name="body"]');
+        const lineEnd = value.indexOf('\n', selectionEnd);
+        const at = lineEnd < 0 ? value.length : lineEnd;
+        const before = value.slice(0, at);
+        const lead = !before.trim() || before.endsWith('\n\n') ? '' : before.endsWith('\n') ? '\n' : '\n\n';
+        const tail = value.slice(at);
+        const text = lead + names.map(name => `![${CAPTION}](${name})`).join('\n\n') + (tail.startsWith('\n\n') ? '' : tail ? '\n' : '\n\n');
+        const caption = at + lead.length + 2;
+        this.replaceText(at, at, text, [caption, caption + CAPTION.length]);
     }
     renderPreview() {
         if (!this.alive) return;
@@ -216,8 +265,7 @@ export default class WikiEditor {
         else { this.data.image = ''; this.renderImage(); }
     }
 
-    async upload(kind, task) {
-        const zone = this.$(`[data-drop="${kind}"]`);
+    async upload(zone, task) {
         zone.classList.add('is-busy');
         this.uploads++;
         try {
@@ -232,7 +280,7 @@ export default class WikiEditor {
         }
     }
     async uploadLcp(file) {
-        const result = await this.upload('lcp', () => api.wiki.uploadLcp(file));
+        const result = await this.upload(this.$('[data-drop="lcp"]'), () => api.wiki.uploadLcp(file));
         if (!result) return this.alive && this.renderFile();
         const { lcp } = result;
         this.file = { name: result.fileName, size: result.size, contents: lcp.contents };
@@ -247,7 +295,7 @@ export default class WikiEditor {
         toast('Модуль прочитан, поля заполнены', 'success');
     }
     async uploadImage(file) {
-        const result = await this.upload('image', () => api.wiki.uploadImage(file));
+        const result = await this.upload(this.$('[data-drop="image"]'), () => api.wiki.uploadImage(file));
         if (result) this.data.image = result.path;
         if (this.alive) this.renderImage();
     }
