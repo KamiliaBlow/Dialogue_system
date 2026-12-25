@@ -67,6 +67,10 @@ function generate(seed, type) {
 
 /* ---------- шейдер (генерация по PixelPlanets) ---------- */
 const VS = `varying vec3 vP;varying vec3 vN;void main(){vP=normalize(position);vN=normalize(normalMatrix*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`;
+/* Шейдер собирается отдельно под каждый тип (KIND) и наличие облаков (CLOUDS): общий шейдер со всеми ветками
+   разворачивался драйвером (ANGLE → Direct3D) в десятки тысяч инструкций, компиляция шла десятки секунд,
+   GPU-процесс браузера убивался по таймауту, и страница теряла WebGL целиком. */
+const FBM = [2, 3, 4, 6].map(n => `float fbm${n}(vec3 p){float v=0.,s=.5;for(int i=0;i<${n};i++){v+=noise(p)*s;p*=2.;s*=.5;}return v;}`).join('\n');
 const FS = `
 uniform vec3 uInk;uniform vec3 uWater;uniform vec3 uBg;uniform vec3 uOff;uniform vec3 uTarget;uniform vec2 uLight;
 uniform float uKind;uniform float uSeed;uniform float uCut;uniform float uCloud;uniform float uZone;uniform float uMarkOn;uniform float uTicks;uniform float uClock;uniform vec3 uHot;uniform float uOp;uniform float uMark;uniform float uDetail;uniform float uTime;
@@ -79,8 +83,8 @@ float rand(vec3 c){uvec3 q=uvec3(ivec3(floor(c))+ivec3(1<<20))+uvec3(uint(uSeed*
 float noise(vec3 p){vec3 i=floor(p),f=fract(p),u=f*f*(3.-2.*f);
   return mix(mix(mix(rand(i),rand(i+vec3(1,0,0)),u.x),mix(rand(i+vec3(0,1,0)),rand(i+vec3(1,1,0)),u.x),u.y),
              mix(mix(rand(i+vec3(0,0,1)),rand(i+vec3(1,0,1)),u.x),mix(rand(i+vec3(0,1,1)),rand(i+vec3(1,1,1)),u.x),u.y),u.z);}
-/* fbm с октавами оригинала; форма не зависит от масштаба — при наезде камеры рельеф не меняется */
-float fbm(vec3 p,int oct){float v=0.,s=.5;for(int i=0;i<8;i++){if(i>=oct)break;v+=noise(p)*s;p*=2.;s*=.5;}return v;}
+/* fbm с октавами оригинала (fbmN — N октав, число постоянное); форма не зависит от масштаба — при наезде камеры рельеф не меняется */
+${FBM}
 /* облака PixelPlanets: круги + fbm, вытянуты вдоль широт */
 float cloudNoise(vec3 q){vec3 i=floor(q),f=fract(q);float h=rand(i+77.);float m=length(f-.25-h*.5);float r=h*.25;return smoothstep(0.,r,m*.75);}
 float circleNoise(vec3 q){vec3 i=floor(q),f=fract(q);float h=rand(i);float m=length(f-.25-h*.5);float r=h*.25;return smoothstep(r-.1*r,r,m);}
@@ -93,7 +97,6 @@ void lightWarp(float d,float b1,float b2,inout float f2,inout float f3,inout flo
 float bands(float d,float b1,float b2,float c0,float c1,float c2){return mix(mix(c0,c1,lt(b1,d)),c2,lt(b2,d));}
 void main(){
   vec3 P=normalize(vP);                          // нормализуем в пикселе: интерполяция по треугольникам давала «гранёный» круг
-  int kind=int(uKind+.5);
   vec2 c=vec2(vN.x,-vN.y);                       // диск планеты на экране (ось y вниз, как UV в оригинале)
   vec2 D=c*.5+.5, DS=c/(max(vN.z,0.)+1.)*.5+.5;  // D — плоский диск, DS — «сферифицированный»
   vec3 uv=P*.5+uOff;                            // точка поверхности (вращается вместе с планетой)
@@ -102,52 +105,61 @@ void main(){
   /* монохром: яркость суши по полосам света, вода/лёд/лава — своими уровнями; geo — карта местности для контуров */
   float L0=.075,L1=.035,L2=.015,L3=.006, W0=.016,W1=.009,W2=.004;
   float lum, geo=0., hi=0.;
-  if(kind==0){                                   // Islands: PlanetUnder (вода) + PlanetLandmass (суша)
+#if KIND==0                                   // Islands: PlanetUnder (вода) + PlanetLandmass (суша)
     float W=mix(W0,W2,smoothstep(.25,.8,dl));      // вода ровная: пятна от шума принимались за облака
-    vec3 b=uv*4.292; float f1=fbm(b,6),f2=fbm(b-Lo*f1,6),f3=fbm(b-Lo*1.5*f1,6),f4=fbm(b-Lo*2.*f1,6);
+    vec3 b=uv*4.292; float f1=fbm6(b),f2=fbm6(b-Lo*f1),f3=fbm6(b-Lo*1.5*f1),f4=fbm6(b-Lo*2.*f1);
     lightWarp(dl,.32,.534,f2,f3,f4);
     float d2=pow(dl,2.)*.1; float Lc=L3; Lc=mix(Lc,L2,lt(f4+d2,f1)); Lc=mix(Lc,L1,lt(f3+d2,f1)); Lc=mix(Lc,L0,lt(f2+d2,f1));
     geo=lt(uCut,f1); lum=mix(W,Lc,geo);
-  } else if(kind==1){                            // Terran Wet: LandRivers
-    vec3 b=uv*4.6; float f1=fbm(b,6),f2=fbm(b-Lo*f1,6),f3=fbm(b-Lo*1.5*f1,6),f4=fbm(b-Lo*2.*f1,6);
-    float rf=fbm(b+f1*6.,6);
+#elif KIND==1                            // Terran Wet: LandRivers
+    vec3 b=uv*4.6; float f1=fbm6(b),f2=fbm6(b-Lo*f1),f3=fbm6(b-Lo*1.5*f1),f4=fbm6(b-Lo*2.*f1);
+    float rf=fbm6(b+f1*6.);
     lightWarp(dls,.287,.476,f2,f3,f4);
     float d2=pow(dls,2.)*.4; float Lc=L3; Lc=mix(Lc,L2,lt(f4+d2,f1*1.5)); Lc=mix(Lc,L1,lt(f3+d2,f1)); Lc=mix(Lc,L0,lt(f2+d2,f1));
     geo=lt(rf,.368); lum=mix(Lc,mix(W1,W0,lt(f4+d2,f1*1.5)),geo);
-  } else if(kind==2){                            // Terran Dry: полосы освещённости по шуму
-    float f=fbm(uv*8.,3); float d=smoothstep(-.3,1.2,dls); d*=mix(.9,1.,smoothstep(.35,.375,d))*mix(.9,1.,smoothstep(.51,.54,d));
+#elif KIND==2                            // Terran Dry: полосы освещённости по шуму
+    float f=fbm3(uv*8.); float d=smoothstep(-.3,1.2,dls); d*=mix(.9,1.,smoothstep(.35,.375,d))*mix(.9,1.,smoothstep(.51,.54,d));
     float x=d*pow(f,.8)*3.5*4.; float w=fwidth(x)+1e-4; float post=min((floor(x)+smoothstep(1.-w,1.,fract(x)))/4.,1.);
     lum=mix(.08,.004,post);
     float g=f*5.; geo=(floor(g)+smoothstep(1.-fwidth(g),1.,fract(g)))*.25;   // уровни местности без учёта света
-  } else if(kind==3){                            // Ice World: PlanetUnder (лёд) + Lakes
-    float di=dl+fbm(uv*8.,2)*.3; float I=bands(di,.48,.632,.09,.04,.016);
-    float lake=fbm(uv*10.,3); float d=pow(dl,2.)*.4; d-=d*lake;
+#elif KIND==3                            // Ice World: PlanetUnder (лёд) + Lakes
+    float di=dl+fbm2(uv*8.)*.3; float I=bands(di,.48,.632,.09,.04,.016);
+    float lake=fbm3(uv*10.); float d=pow(dl,2.)*.4; d-=d*lake;
     geo=lt(.55,lake); lum=mix(I,bands(d,.024,.047,W0,W1,W2),geo);
-  } else {                                       // No atmosphere / Lava World: грунт + кратеры (+ лава)
-    bool lava=kind==5; float gs=lava?10.:8.; int go=lava?3:4; float gb1=lava?.4:.615,gb2=lava?.6:.729;
-    float g1=fbm(uv,go); float dg=dl+fbm(uv*gs+g1,go)*.3; float G=bands(dg,gb1,gb2,L0,L1,L2);
-    float cs=lava?3.5:5.,cb=lava?.4:.465; vec3 q=uv*cs;
+#else                                            // No atmosphere / Lava World: грунт + кратеры (+ лава)
+  #if KIND==5
+    float g1=fbm3(uv); float dg=dl+fbm3(uv*10.+g1)*.3; float G=bands(dg,.4,.6,L0,L1,L2);
+    float cs=3.5,cb=.4;
+  #else
+    float g1=fbm4(uv); float dg=dl+fbm4(uv*8.+g1)*.3; float G=bands(dg,.615,.729,L0,L1,L2);
+    float cs=5.,cb=.465;
+  #endif
+    vec3 q=uv*cs;
     float k1=crater(q),k2=crater(q+vec3((uLight-.5)*.03*cs,0.));
     float shadow=max(lt(k2,k1-(.5-dl)*2.),lt(cb,dl)), cm=lt(.5,k1);
     lum=mix(G,mix(G*.72,G*.4,shadow),cm); geo=cm;
-    if(lava){ float f1=fbm(uv*10.,4); float rf=fbm(uv*2.+f1*2.5,4); float d=pow(dl,2.)*.4; d-=d*rf;
+  #if KIND==5
+    { float f1=fbm4(uv*10.); float rf=fbm4(uv*2.+f1*2.5); float d=pow(dl,2.)*.4; d-=d*rf;
       float lm=lt(.579,rf); lum=mix(lum,bands(d,.019,.036,.2,.1,.04),lm); geo=max(geo,lm); hi=lm; }
-  }
+  #endif
+#endif
   float edge=clamp(fwidth(geo)*2.2,0.,1.);       // контуры местности: берега, озёра, реки, кратеры
   float lit=1.-smoothstep(.35,.75,dl);           // контур ярче на освещённой стороне
   lum+=edge*(.07+.3*lit);
-  if(uCloud>0.){                                 // облака: отдельный слой — светлая косая штриховка с контуром, сквозь неё видно землю
+#if CLOUDS
+  {                                              // облака: отдельный слой — светлая косая штриховка с контуром, сквозь неё видно землю
     vec3 cq=(P*.5+uOff.zxy)*vec3(1.,2.,1.)*7.745;   // облака неподвижны: иначе штриховка «плывёт» по краям
     float cn=0.;for(int i=0;i<9;i++)cn+=cloudNoise(cq*.3+float(i+1)+10.);
-    float cc=fbm(cq+cn,2);
+    float cc=fbm2(cq+cn);
     float cut=mix(.78,.36,uCloud),cm=lt(cut,cc);
     float cl=bands(dl+cc*.2,.52,.62,.16,.08,.03);
     float hatch=step(.55,fract((gl_FragCoord.x+gl_FragCoord.y)/5.));
     float ce=clamp(fwidth(cm)*2.2,0.,1.);
     lum=mix(lum,lum*.55+cl*(.35+.65*hatch),cm*.85)+ce*cl*1.6;
   }
+#endif
   vec3 col=uInk*lum+uBg;
-  if(uMarkOn>0.){                                // зона операции — прямо на поверхности, чёткими линиями ~1,5 px
+  {                                              // зона операции — прямо на поверхности, чёткими линиями ~1,5 px; без if: fwidth в ветвлении мешает компилятору
     float dm=2.*asin(min(1.,length(P-uTarget)*.5)),fw=max(fwidth(dm),1e-6);   // asin точнее acos на малых углах
     vec3 up=abs(uTarget.y)<.99?vec3(0.,1.,0.):vec3(1.,0.,0.);
     vec3 t1=normalize(cross(up,uTarget)),t2=cross(uTarget,t1);
@@ -183,7 +195,7 @@ function create(pl, pal = {}) {
     uOp:{ value:1 }, uMark:{ value:0 }, uDetail:{ value:0 }, uTime:{ value:0 },
     uZone:{ value:.03 }, uMarkOn:{ value:0 }, uTicks:{ value:0 }, uClock:{ value:0 }, uHot:{ value:new THREE.Color(pal.hot || '#ff5a2c') } };
   const group = new THREE.Group();
-  const mat = new THREE.ShaderMaterial({ uniforms:uni, vertexShader:VS, fragmentShader:FS });
+  const mat = new THREE.ShaderMaterial({ uniforms:uni, vertexShader:VS, fragmentShader:FS, defines:{ KIND:T.kind, CLOUDS:uni.uCloud.value > 0 ? 1 : 0 } });
   const sphere = new THREE.Mesh(new THREE.SphereGeometry(1, 160, 100), mat); group.add(sphere);
   const outer = new THREE.Group(); outer.add(group);
   const target = dirOf(pl.lat, pl.lon);
@@ -226,17 +238,22 @@ function preview(canvas) {
   canvas.addEventListener('pointerdown', e => { dragging = true; lastX = e.clientX; canvas.setPointerCapture(e.pointerId); });
   canvas.addEventListener('pointermove', e => { if (dragging) { manual += (e.clientX - lastX) * .01; lastX = e.clientX; } });
   canvas.addEventListener('pointerup', () => { dragging = false; });
-  function set(pl) { if (P) { scene.remove(P.root); P.dispose(); } P = pl ? create(pl) : null; if (P) { scene.add(P.root); P.setMarker(true, .06, .18); } }
+  /* Старую сферу освобождаем только после кадра с новой: иначе three.js удаляет программу шейдера
+     (на ней больше нет материалов) и на каждом движении ползунка собирает её заново. */
+  let old = [];
+  function set(pl) { if (P) { scene.remove(P.root); old.push(P); } P = pl ? create(pl) : null; if (P) { scene.add(P.root); P.setMarker(true, .06, .18); } }
   function loop() {
     raf = requestAnimationFrame(loop);
+    if (!canvas.isConnected) return;                // панель с превью закрыта — не рисуем
     const w = canvas.clientWidth, h = canvas.clientHeight; if (canvas.width !== Math.round(w * renderer.getPixelRatio())) { renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); }
     const t = (performance.now() - t0) / 1000;
     if (P) { align += ((dragging ? 0 : 1) - align) * .03; if (!dragging && align > .999) align = 1; P.pose(dragging ? t : 0, align, manual); }
     renderer.render(scene, cam);
+    if (old.length) { old.forEach(o => o.dispose()); old = []; }
     if (P) P.uni.uClock.value = t;
   }
   loop();
-  return { set, dispose() { cancelAnimationFrame(raf); if (P) P.dispose(); renderer.dispose(); renderer.forceContextLoss(); } };
+  return { set, dispose() { cancelAnimationFrame(raf); old.forEach(o => o.dispose()); if (P) P.dispose(); renderer.dispose(); renderer.forceContextLoss(); } };
 }
 
 return { TYPES, generate, create, preview, dirOf, lightOrigin };

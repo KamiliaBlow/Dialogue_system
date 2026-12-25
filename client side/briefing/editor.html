@@ -729,11 +729,10 @@ const TABS = [['terrain', 'Рельеф'], ['catalog', 'Объекты'], ['scen
 function renderTabs() { $('tabs').replaceChildren(...TABS.map(([id, n]) => h('button', { class:leftTab === id ? 'on' : '', onclick:() => { leftTab = id; renderTabs(); renderLeft(); } }, n))); }
 function renderLeft() {
   const b = $('leftBody'), top = b.scrollTop;
-  if (plPrev) { plPrev.dispose(); plPrev = null; }
   if (leftTab !== 'sound') { SE.musicStop(.3); SE.droneStop(.3); }
   b.replaceChildren(...({ terrain:tabTerrain, catalog:tabCatalog, scene:tabScene, mission:tabMission, sound:tabSound }[leftTab])());
   b.scrollTop = top;
-  const pc = $('plPrev'); if (pc) { plPrev = PlanetLib.preview(pc); planetPreviewSet(); }
+  if (plCanvas && plCanvas.isConnected) { if (!plPrev) plPrev = PlanetLib.preview(plCanvas); planetPreviewSet(); }
   updCityRing();
 }
 
@@ -980,8 +979,11 @@ function framePortrait(c) {
 
 /* ---------- планета для вступления ---------- */
 const PlanetLib = window.BriefingPlanet(THREE);
-let plPrev = null;
-function planetPreviewSet() { if (plPrev) plPrev.set(sc.planet && sc.planet.show !== false ? sc.planet : null); }
+/* Окно предпросмотра одно на весь сеанс: панель перерисовывается часто, а новый WebGL-контекст каждый раз
+   заново собирал шейдер планеты. Холст переносится из старой панели в новую, сфера пересоздаётся только при изменениях. */
+let plPrev = null, plCanvas = null, plKey = '';
+function planetPreviewSet() { if (!plPrev) return; const pl = sc.planet && sc.planet.show !== false ? sc.planet : null, key = JSON.stringify(pl);
+  if (key !== plKey) { plKey = key; plPrev.set(pl); } }
 const lightDir = a => ['→', '↗', '↑', '↖', '←', '↙', '↓', '↘'][Math.round(((a % 360) + 360) % 360 / 45) % 8] + ` ${String(a).padStart(3, ' ')}°`;
 function newPlanet(type) { const seed = Math.floor(Math.random() * 99999), keep = sc.planet && sc.planet.show === false ? false : true;
   pushUndo(); sc.planet = PlanetLib.generate(seed, type); sc.planet.show = keep; if (!sc.planet.region) sc.planet.region = sc.meta.sector; markDirty(); renderLeft(); }
@@ -992,7 +994,7 @@ function planetSection() {
   const upd = (k, prev) => v => { pl[k] = v; markDirty(); if (prev) planetPreviewSet(); };
   return Sec('Планета (вступление)',
     inBool(() => pl.show !== false, v => { pl.show = v; markDirty(); planetPreviewSet(); }, 'Показывать во вступлении'),
-    h('canvas', { class:'plprev', id:'plPrev', title:'Тащите, чтобы покрутить' }),
+    plCanvas || (plCanvas = h('canvas', { class:'plprev', id:'plPrev', title:'Тащите, чтобы покрутить' })),
     h('div', { class:'two' }, F('Тип', inSelect(Object.entries(PlanetLib.TYPES).map(([k, t]) => [k, t.name]), () => pl.type, v => { pl.type = v; markDirty(); planetPreviewSet(); })),
       F('Зерно', inNum(() => pl.seed, v => { pl.seed = Math.round(v); markDirty(); planetPreviewSet(); }))),
     h('div', { class:'bar' }, h('button', { class:'btn', title:'Новые имя, описание и характеристики того же типа', onclick:() => newPlanet(pl.type) }, '⚄ Новая планета этого типа'),

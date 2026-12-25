@@ -474,6 +474,29 @@ body.theme-green {
     opacity: 1;
 }
 
+/* Кнопка «пропустить озвучку»: правый нижний угол диалогового окна,
+   над индикатором прогресса N/M (.dialogue-progress: bottom 5px, right 10px).
+   Абсолютное позиционирование привязано к #text-con (position: relative ниже по файлу). */
+#skip-line {
+    position: absolute;
+    bottom: 28px;
+    right: 10px;
+    color: #03FB8D;
+    text-decoration: underline;
+    text-transform: uppercase;
+    font-size: 12px;
+    cursor: pointer;
+    opacity: 0.7;
+    transition: opacity 0.3s;
+    z-index: 1001;
+    background: rgba(0, 0, 0, 0.7);
+    padding: 6px 10px;
+}
+
+#skip-line:hover {
+    opacity: 1;
+}
+
 .hidden {
     display: none;
 }
@@ -519,14 +542,22 @@ body.theme-green {
     pointer-events: none;
 }
 
-#text-con, 
-#text-con h2, 
-#text-con h3, 
-#codec_banner h2, 
-#memory_banner h2, 
-#freq-con h2, 
-.start-link, 
+/* Во время печати контейнер глушит клики, но кнопка пропуска строки
+   должна оставаться доступной — именно для этого она и нужна. */
+#text-con.typing-in-progress #skip-line {
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+#text-con,
+#text-con h2,
+#text-con h3,
+#codec_banner h2,
+#memory_banner h2,
+#freq-con h2,
+.start-link,
 .repeat-link,
+.skip-link,
 #freq {
     -webkit-user-select: none;  /* Chrome, Safari, Opera */
     -moz-user-select: none;     /* Firefox */
@@ -903,6 +934,15 @@ body.theme-green {
 
 .red-theme #start-transmission:hover,
 .red-theme .choice-button:hover {
+  background-color: var(--main-color);
+  color: black;
+}
+
+.red-theme #skip-line {
+  color: var(--text-color);
+}
+
+.red-theme #skip-line:hover {
   background-color: var(--main-color);
   color: black;
 }

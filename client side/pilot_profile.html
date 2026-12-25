@@ -1362,6 +1362,11 @@
     let selectedSlot = null;
     let uploadedAvatarPath = null;
 
+    // Последний клик по карточке слота — для распознавания двойного клика
+    // (активация пилота). Родное событие dblclick не годится: selectSlot
+    // перерисовывает карточки целиком, и второй клик попадает в новый узел.
+    let lastSlotClick = { slotNumber: null, time: 0 };
+
     // Режим обязательной настройки: после регистрации (?first=1) или когда
     // у пользователя нет активного пилота терминал остаётся недоступен.
     const urlParams = new URLSearchParams(window.location.search);
@@ -1569,7 +1574,25 @@
         const isEmpty = !profile.callsign;
         
         slot.className = `slot-card ${isEmpty ? 'empty' : ''} ${profile.is_active ? 'active' : ''}`;
-        slot.onclick = () => selectSlot(profile.slot_number);
+        slot.onclick = () => {
+          // Двойной клик по карточке — быстрая активация пилота; делает то же,
+          // что кнопка «Активировать» в редакторе (setActiveProfile сам проверит,
+          // можно ли: пустой и уже активный слоты он молча пропустит).
+          const now = Date.now();
+          const isDouble = lastSlotClick.slotNumber === profile.slot_number && (now - lastSlotClick.time) < 400;
+          lastSlotClick = { slotNumber: profile.slot_number, time: now };
+
+          if (isDouble) {
+            lastSlotClick = { slotNumber: null, time: 0 };
+            if (!isEmpty) setActiveProfile();
+            return;
+          }
+
+          selectSlot(profile.slot_number);
+        };
+        if (!isEmpty) {
+          slot.title = 'Двойной клик — сделать пилота активным';
+        }
         
         if (isEmpty) {
           slot.innerHTML = `

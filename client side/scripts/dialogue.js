@@ -219,6 +219,9 @@ const state = {
     justMadeChoice: false,
     repeatCount: {},
     currentVoiceline: null,
+    // Ссылка на skipTyping текущей реплики — по ней кнопка «пропустить строку»
+    // мгновенно завершает печать/озвучку (сам skipTyping замкнут внутри typeText).
+    skipCurrentTyping: null,
     lastPortrait: {
         window1: null,
         window2: null
@@ -766,7 +769,8 @@ function showCompletedDialogueState() {
     $('.overlay').css('opacity', '0.3'); setSpeaking(0);
     $('#start-transmission').addClass('hidden');
     $('#repeat-transmission').addClass('hidden');
-    
+    $('#skip-line').addClass('hidden');
+
     const canRepeat = maxRepeats === -1 || repeatCount < maxRepeats;
     
     if (canRepeat) {
@@ -1189,8 +1193,11 @@ function handleOldFormatChoiceDialog(conversation) {
 function showChoiceOptions(choiceId, options) {
     const choiceContainer = document.createElement('div');
     choiceContainer.className = 'choice-container';
-	
+
     $('#text-con').addClass('choices-active');
+
+    // Дальше игрок выбирает вариант — пропуск строки не нужен
+    $('#skip-line').addClass('hidden');
 
     const npcRelations = state.currentDialogue?.npcRelations || {};
 
@@ -1580,12 +1587,15 @@ function initializeCharacterPortraits() {
  */
 function endTransmission() {
     debug('Завершение передачи');
-    
+
     if (state.currentVoiceline) {
         state.currentVoiceline.pause();
         state.currentVoiceline = null;
     }
-    
+
+    // Передача завершена — кнопка пропуска строки больше не нужна
+    $('#skip-line').addClass('hidden');
+
     const currentFrequency = getCurrentFrequency();
     
     // Устанавливаем флаг завершения передачи
@@ -2121,10 +2131,14 @@ function typeText(text, element, characterVoice, characterName, onComplete = nul
     
     $('#c-char').text(characterName + ':');
     $('#text-con').addClass('typing-in-progress');
+    // Реплика воспроизводится — кнопка пропуска доступна (скрывается при завершении,
+    // вариантах выбора и остановке диалога)
+    $('#skip-line').removeClass('hidden');
     element.html('');
     
     if (!textWithoutPauses || segments.length === 0) {
         $('#text-con').removeClass('typing-in-progress');
+        $('#skip-line').addClass('hidden');
         if (onComplete) onComplete();
         return;
     }
@@ -2141,7 +2155,12 @@ function typeText(text, element, characterVoice, characterName, onComplete = nul
         state.currentVoiceline.pause();
         state.currentVoiceline = null;
     }
-    
+
+    // Пропуск текущей реплики доступен и в режиме бипов: ранний return ниже
+    // (voiceBufferPromise) не должен оставлять реплику без возможности пропуска.
+    // Объявление skipTyping всплывает, поэтому ссылка валидна уже здесь.
+    state.skipCurrentTyping = skipTyping;
+
     const voiceBufferPromise = (voiceMode === 'typing') ? voiceData.audioBufferPromise : null;
     
     if (voiceMode === 'typing' && voiceBufferPromise) {
@@ -2192,8 +2211,13 @@ function typeText(text, element, characterVoice, characterName, onComplete = nul
             
             processCharacter(voiceBuffer);
         } else {
+            // Реплику уже пропустили (skipTyping) и onComplete отработал — поздний тик
+            // цепочки печати не должен завершать её повторно (count увеличился бы дважды).
+            if (!isTyping) return;
             isTyping = false;
             $('#text-con').removeClass('typing-in-progress');
+            // Реплика допечаталась сама — прерывать больше нечего
+            $('#skip-line').addClass('hidden');
             element.html(buildHtml(segments));
             if (onComplete) onComplete();
         }
@@ -2267,7 +2291,10 @@ function typeText(text, element, characterVoice, characterName, onComplete = nul
             clearTimeout(state.typingTimeout);
             element.html(buildHtml(segments));
             isTyping = false;
+            state.skipCurrentTyping = null;
             $('#text-con').removeClass('typing-in-progress');
+            // Реплика прервана кнопкой — дальше продолжение только кликом по окну
+            $('#skip-line').addClass('hidden');
             if (state.currentVoiceline) {
                 state.currentVoiceline.pause();
                 state.currentVoiceline = null;
@@ -2395,7 +2422,9 @@ function stopActiveDialogue() {
         clearTimeout(state.typingTimeout);
 		state.typingTimeout = null;
     }
-    
+
+    state.skipCurrentTyping = null;
+
 	$('#text-con').removeClass('choices-active processing-choice');
     
     state.hasStartedDialog = false;
@@ -2411,9 +2440,10 @@ function stopActiveDialogue() {
     $('#c-char').text('');
     $('#start-transmission').addClass('hidden');
     $('#repeat-transmission').addClass('hidden');
+    $('#skip-line').addClass('hidden');
     $('#char-1, #char-2').css('background-image', `url(${getAssetUrl('assets/images/portraits/static.gif')})`);
     $('.overlay').css('opacity', '0.3'); setSpeaking(0);
-    
+
     debug('Активный диалог остановлен');
 }
 
@@ -2759,6 +2789,30 @@ $('#text-con').on('click', function(event) {
             showNextLine();
         }
     }
+});
+
+/**
+ * Прерывание текущей реплики: останавливает озвучку и мгновенно допечатывает
+ * текст строки. На следующую реплику НЕ переходит — игрок продолжает сам,
+ * кликом ЛКМ по диалоговому окну (как и без кнопки).
+ */
+function skipDialogLine() {
+    // Работает только пока реплика печатается/звучит; после допечатки текста
+    // кнопка скрывается, дальнейшее — обычным кликом по окну
+    if (!$('#text-con').hasClass('typing-in-progress') || !state.skipCurrentTyping) {
+        return;
+    }
+
+    debug('Прерывание реплики: остановка озвучки и мгновенная допечатка текста');
+    state.skipCurrentTyping();
+}
+
+// Кнопка прерывания реплики
+$('#skip-line').on('click', function(event) {
+    // Не всплываем в #text-con — там свой обработчик перехода к следующей строке
+    event.stopPropagation();
+    clickSound();
+    skipDialogLine();
 });
 
 // Добавим функцию для загрузки счетчика повторных прослушиваний при инициализации страницы

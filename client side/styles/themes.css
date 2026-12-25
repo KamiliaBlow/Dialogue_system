@@ -252,7 +252,7 @@ body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .them
 body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) .assembly-code-line { color: rgba(228, 230, 233, 0.06) !important; }
 
 /* Кнопки: запуск передачи, выборы, верхнее меню, музыка. */
-body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn) {
+body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #skip-line, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn) {
   border: 1px solid var(--t-line) !important;
   border-radius: 0 !important;
   clip-path: none !important;
@@ -262,14 +262,14 @@ body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .them
   text-shadow: none !important;
 }
 
-body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn):hover {
+body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #skip-line, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn):hover {
   border-color: var(--t-accent) !important;
   background: var(--t-accent) !important;
   color: var(--t-bg) !important;
 }
 
-body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(.start-link, .repeat-link) { color: inherit !important; text-shadow: none !important; }
-body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission):hover :is(.start-link, .repeat-link) { color: var(--t-bg) !important; }
+body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(.start-link, .repeat-link, .skip-link) { color: inherit !important; text-shadow: none !important; }
+body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #skip-line):hover :is(.start-link, .repeat-link, .skip-link) { color: var(--t-bg) !important; }
 body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#logout-btn, #settings-btn, #dossier-btn, #wiki-btn) { font-family: var(--t-font-label) !important; letter-spacing: 0.12em; }
 
 body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) .choice-container { counter-reset: choice; }
