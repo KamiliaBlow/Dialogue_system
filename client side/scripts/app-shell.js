@@ -7,7 +7,7 @@
     'use strict';
 
     // Что можно открыть в оболочке: только свои страницы (не чужие адреса и не javascript:).
-    const PAGES = ['index.html', 'login.html', 'pilot_profile.html', 'admin.html', 'studio.html', 'catalog.html', 'editor.html'];
+    const PAGES = ['index.html', 'login.html', 'pilot_profile.html', 'admin.html', 'studio.html', 'catalog.html', 'editor.html', 'wiki.html'];
     const DEFAULT_PAGE = 'index.html';
 
     const frame = document.getElementById('app-frame');

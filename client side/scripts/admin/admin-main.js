@@ -1,4 +1,4 @@
-// Панель администратора: Обзор · Игроки · Музыка.
+// Панель администратора: Обзор · Игроки · Музыка · Системы.
 // Шапка, права, тема и выход — admin-shell.js; запросы — admin-api.js.
 import { relationColor, formatRelation } from '../relation-colors.js';
 import AppConfig from '../config.js';
@@ -8,9 +8,10 @@ import AdminUtils from './admin-utils.js';
 import { escapeHtml, escapeAttr } from '../escape-utils.js';
 import { initShell, toast } from './admin-shell.js';
 import { clickSound } from '../ui-sound.js';
+import { SECTIONS as WIKI_SECTIONS } from '../wiki/wiki-sections.js';
 
 const { ITEMS_PER_PAGE } = AppConfig;
-const TABS = ['overview', 'players', 'music'];
+const TABS = ['overview', 'players', 'music', 'systems'];
 // Старые адреса вкладок ведут в новые разделы.
 const LEGACY_TABS = { statistics: 'overview', choices: 'overview', progress: 'overview', users: 'players', relations: 'players' };
 
@@ -40,6 +41,7 @@ class AdminApp {
         this.initTabs();
         this.initModals();
         this.initMusicTab();
+        this.initSystemsTab();
         this.initUserSearch();
         this.openTab(this.tabFromHash(), { replace: true });
         window.addEventListener('hashchange', () => this.openTab(this.tabFromHash(), { replace: true }));
@@ -85,9 +87,51 @@ class AdminApp {
                 await this.loadUsersData();
                 if (!this.state.progressData.length) await this.loadProgressData();
             },
-            music: () => this.loadMusicData()
+            music: () => this.loadMusicData(),
+            systems: () => this.loadSystems()
         };
         await loaders[tabName]?.();
+    }
+
+    // ---- Системы: выключатели необязательных разделов ----
+    initSystemsTab() {
+        document.getElementById('wiki-toggle')?.addEventListener('click', () => this.toggleWiki());
+    }
+
+    renderWikiToggle(enabled) {
+        const toggle = document.getElementById('wiki-toggle');
+        toggle.disabled = false;
+        toggle.setAttribute('aria-checked', String(enabled));
+        document.getElementById('wiki-toggle-state').textContent = enabled ? 'Включена' : 'Выключена';
+    }
+
+    async loadSystems() {
+        try {
+            const { enabled, counts } = await api.wiki.settings();
+            this.renderWikiToggle(enabled);
+            document.getElementById('wiki-counts').innerHTML = WIKI_SECTIONS.map(({ id, title }) => {
+                const { total = 0, drafts = 0 } = counts[id] || {};
+                return `<div><dt>${escapeHtml(title)}</dt><dd>${escapeHtml(total)}${drafts ? ` <small>черновиков: ${escapeHtml(drafts)}</small>` : ''}</dd></div>`;
+            }).join('');
+        } catch (error) {
+            document.getElementById('wiki-toggle-state').textContent = 'Нет данных';
+            toast(`Состояние вики не загрузилось: ${error.message}`, 'error');
+        }
+    }
+
+    async toggleWiki() {
+        const toggle = document.getElementById('wiki-toggle');
+        const next = toggle.getAttribute('aria-checked') !== 'true';
+        clickSound();
+        toggle.disabled = true;
+        try {
+            const { enabled } = await api.wiki.setEnabled(next);
+            this.renderWikiToggle(enabled);
+            toast(enabled ? 'Вики включена: игроки видят её на терминале' : 'Вики выключена', 'success');
+        } catch (error) {
+            this.renderWikiToggle(!next);
+            toast(`Не удалось переключить: ${error.message}`, 'error');
+        }
     }
 
     initModals() {

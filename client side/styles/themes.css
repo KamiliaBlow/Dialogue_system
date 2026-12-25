@@ -252,7 +252,7 @@ body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .them
 body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) .assembly-code-line { color: rgba(228, 230, 233, 0.06) !important; }
 
 /* Кнопки: запуск передачи, выборы, верхнее меню, музыка. */
-body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn) {
+body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn) {
   border: 1px solid var(--t-line) !important;
   border-radius: 0 !important;
   clip-path: none !important;
@@ -262,7 +262,7 @@ body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .them
   text-shadow: none !important;
 }
 
-body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn):hover {
+body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn):hover {
   border-color: var(--t-accent) !important;
   background: var(--t-accent) !important;
   color: var(--t-bg) !important;
@@ -270,7 +270,7 @@ body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .them
 
 body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(.start-link, .repeat-link) { color: inherit !important; text-shadow: none !important; }
 body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#start-transmission, #repeat-transmission):hover :is(.start-link, .repeat-link) { color: var(--t-bg) !important; }
-body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#logout-btn, #settings-btn, #dossier-btn) { font-family: var(--t-font-label) !important; letter-spacing: 0.12em; }
+body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) :is(#logout-btn, #settings-btn, #dossier-btn, #wiki-btn) { font-family: var(--t-font-label) !important; letter-spacing: 0.12em; }
 
 body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) .choice-container { counter-reset: choice; }
 body:is(.theme-green, .theme-yellow, .theme-ktb, .theme-horus, .theme-ssc, .theme-ha) .choice-button {
@@ -1103,11 +1103,11 @@ body.theme-horus .choice-button:focus-visible {
 body.theme-horus .choice-button:is(:hover, :focus-visible)::before { color: #020503; }
 
 /* Кнопки: пунктир, при наведении — инверсия с дрожью. */
-body.theme-horus :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn) {
+body.theme-horus :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn) {
   border-style: dashed !important;
 }
 body.theme-horus :is(#start-transmission, #repeat-transmission) { border-color: var(--t-accent-light) !important; color: var(--t-accent-light) !important; }
-body.theme-horus :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn):hover {
+body.theme-horus :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn):hover {
   border-style: solid !important;
   background: var(--t-accent-light) !important;
   color: #020503 !important;
@@ -1300,7 +1300,7 @@ body.theme-ssc .choice-button:focus-visible {
 }
 
 /* Кнопки: тонкий янтарный контур, широкая разрядка. */
-body.theme-ssc :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn) {
+body.theme-ssc :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn) {
   border-radius: 2px !important;
   border-color: var(--t-line-soft) !important;
   letter-spacing: 0.22em;
@@ -1312,7 +1312,7 @@ body.theme-ssc :is(#start-transmission, #repeat-transmission) {
   letter-spacing: 0.3em;
 }
 body.theme-ssc :is(#start-transmission, #repeat-transmission) :is(.start-link, .repeat-link) { font-family: var(--t-font-label) !important; font-weight: 400; }
-body.theme-ssc :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn):hover {
+body.theme-ssc :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn):hover {
   border-color: var(--t-accent) !important;
   color: #0b0a08 !important;
 }
@@ -1348,7 +1348,7 @@ body.theme-ssc .ui-in { animation: tUiSsc 1s cubic-bezier(0.22, 0.8, 0.2, 1) bot
 }
 
 @media (prefers-reduced-motion: reduce) {
-  body.theme-horus :is(.scanlines, #contact_1, #contact_2, #main-receiver, #text-con, #terminal-background, .choice-button, #start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn),
+  body.theme-horus :is(.scanlines, #contact_1, #contact_2, #main-receiver, #text-con, #terminal-background, .choice-button, #start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn),
   body.theme-horus :is(#contact_1, #contact_2, #text-con, #terminal-background)::after,
   #alien-boot-overlay[data-theme='horus'] .alien-corp-title {
     animation: none !important;
@@ -1475,7 +1475,7 @@ body.theme-ha .choice-button:focus-visible { background: #2a1f30 !important; col
 body.theme-ha .choice-button:is(:hover, :focus-visible)::before { background: var(--t-accent-light); }
 
 /* Кнопки: сплошной пурпур, срезанные углы, узкий рубленый шрифт. */
-body.theme-ha :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn) {
+body.theme-ha :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn) {
   clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px) !important;
   border-width: 2px !important;
   font-family: var(--t-font-label) !important;
@@ -1489,7 +1489,7 @@ body.theme-ha :is(#start-transmission, #repeat-transmission) {
   letter-spacing: 0.22em;
 }
 body.theme-ha :is(#start-transmission, #repeat-transmission) :is(.start-link, .repeat-link) { font-family: var(--t-font-label) !important; }
-body.theme-ha :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #music-float-btn, #admin-float-btn):hover {
+body.theme-ha :is(#start-transmission, #repeat-transmission, #logout-btn, #settings-btn, #dossier-btn, #wiki-btn, #music-float-btn, #admin-float-btn):hover {
   border-color: var(--t-accent) !important;
   background: var(--t-accent) !important;
   color: var(--t-ink) !important;

@@ -634,6 +634,36 @@ function initDatabase() {
             scenario TEXT NOT NULL,
             saved_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )`,
+        // Выключатели необязательных разделов (utils/appSettings.js). Нет строки — значение по умолчанию.
+        `CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )`,
+        // Вики сеттинга (routes/wiki.js). section: homebrew | rules | lore | terms | characters.
+        // Лор двухуровневый: тема — запись без parent_id, страница темы — с parent_id темы.
+        // file_key — имя .lcp в storage/lcp, lcp_contents — состав модуля, прочитанный из него.
+        `CREATE TABLE IF NOT EXISTS wiki_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            section TEXT NOT NULL,
+            title TEXT NOT NULL,
+            subtitle TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT '',
+            author TEXT NOT NULL DEFAULT '',
+            version TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            image TEXT NOT NULL DEFAULT '',
+            global_character_id INTEGER DEFAULT NULL,
+            file_key TEXT NOT NULL DEFAULT '',
+            file_name TEXT NOT NULL DEFAULT '',
+            file_size INTEGER NOT NULL DEFAULT 0,
+            lcp_contents TEXT NOT NULL DEFAULT '[]',
+            parent_id INTEGER DEFAULT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_published INTEGER NOT NULL DEFAULT 1,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )`,
         // Реплику удаляют из разных мест (реплика, ветка, диалог) — варианты уходят вместе с ней
         // независимо от PRAGMA foreign_keys.
         `CREATE TRIGGER IF NOT EXISTS conversation_variants_cleanup
@@ -871,6 +901,15 @@ tables.forEach(sql => db.run(sql));
         if (err && !err.message.includes('duplicate column')) {
             Logger.error('Migration error (continue_branch):', err.message);
         }
+    });
+
+    // Вики: темы и страницы лора, порядок страниц.
+    [['parent_id', 'INTEGER DEFAULT NULL'], ['sort_order', 'INTEGER NOT NULL DEFAULT 0']].forEach(([column, definition]) => {
+        db.run(`ALTER TABLE wiki_entries ADD COLUMN ${column} ${definition}`, (err) => {
+            if (err && !err.message.includes('duplicate column')) {
+                Logger.error(`Migration error (wiki_entries.${column}):`, err.message);
+            }
+        });
     });
 
     migrateConversationVariants();
@@ -2048,6 +2087,9 @@ app.use('/api/admin', adminRoutes);
 // Роуты редактора диалогов
 // Брифинги для игрока: список доступных, сценарий, отметка «прослушан».
 app.use('/api/briefings', requireAuth, require('./routes/briefings').playerRoutes(db));
+
+// Вики сеттинга для игрока: состояние, записи, скачивание .lcp. Выключена по умолчанию.
+app.use('/api/wiki', requireAuth, require('./routes/wiki').playerRoutes(db));
 
 const dialogueEditorRoutes = require('./routes/dialogue-editor');
 app.use('/api/editor', requireAuth, requireAdmin(db), dialogueEditorRoutes(db, upload));

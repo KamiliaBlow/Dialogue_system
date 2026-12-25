@@ -26,6 +26,7 @@
             <button class="admin-tab active" data-tab="overview">Обзор</button>
             <button class="admin-tab" data-tab="players">Игроки</button>
             <button class="admin-tab" data-tab="music">Музыка</button>
+            <button class="admin-tab" data-tab="systems">Системы</button>
         </nav>
 
         <main class="admin-content">
@@ -227,6 +228,22 @@
                         </table>
                     </div>
                     <div id="music-empty" style="display:none; margin-top:10px;">Для выбранной темы пока нет треков.</div>
+                </div>
+            </section>
+
+            <!-- Системы: необязательные разделы сайта -->
+            <section id="systems" class="tab-content">
+                <div class="admin-card system-card">
+                    <div class="admin-card-title">Вики сеттинга</div>
+                    <div class="system-row">
+                        <p class="system-text">HB-модули (.lcp), правила стола, лор, словарь понятий и ключевые персонажи. Когда вики включена, на терминале у игроков появляется кнопка «Вики». Выключенную видите только вы: её можно наполнять заранее, записи при выключении не пропадают.</p>
+                        <button type="button" id="wiki-toggle" class="system-switch" role="switch" aria-checked="false" aria-label="Вики сеттинга" disabled>
+                            <span class="system-switch-track"><span class="system-switch-thumb"></span></span>
+                            <span class="system-switch-state" id="wiki-toggle-state">Загрузка</span>
+                        </button>
+                    </div>
+                    <dl id="wiki-counts" class="system-counts"></dl>
+                    <a class="btn system-link" href="wiki.html">Открыть вики</a>
                 </div>
             </section>
         </main>

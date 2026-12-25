@@ -3341,8 +3341,10 @@ $(document).ready(function() {
     const logoutButton = $('<div id="logout-btn">ВЫХОД</div>');
     const settingsButton = $('<div id="settings-btn">Настройки</div>');
     const dossierButton = $('<div id="dossier-btn">Досье</div>');
+    // Вики сеттинга: кнопка появляется, только если админ включил раздел (Панель → Системы).
+    const wikiButton = $('<div id="wiki-btn">Вики</div>').hide();
     
-    buttonsContainer.append(logoutButton).append(settingsButton).append(dossierButton);
+    buttonsContainer.append(logoutButton).append(settingsButton).append(dossierButton).append(wikiButton);
     $('body').append(buttonsContainer);
 	
     // Стилизуем контейнер кнопок
@@ -3420,6 +3422,21 @@ $(document).ready(function() {
         clickSound();
         window.location.href = 'pilot_profile.html';
     });
+
+    $('#wiki-btn').on('click', function() {
+        clickSound();
+        window.location.href = 'wiki.html';
+    });
+    // API_URL к этому моменту ещё не загружен (loadConfig) — адрес берём из config.js сами.
+    import('./config.js')
+        .then(config => fetch(`${config.default.API_URL}/wiki/status`, { credentials: 'include' }))
+        .then(response => (response.ok ? response.json() : null))
+        .then(status => {
+            if (!status?.enabled) return;
+            wikiButton.show();
+            if (window.UiScale) window.UiScale.refresh();
+        })
+        .catch(() => { /* сервер недоступен — кнопки нет */ });
     
     function showSettingsModal() {
         debug('Opening settings modal, autoPlayMusic:', state.autoPlayMusic);

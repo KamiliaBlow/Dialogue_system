@@ -1,5 +1,6 @@
-// Общий каркас админки: шапка с именем системы, навигация «Панель / Студия / Терминал»,
-// проверка прав, тема активного пилота, фон и выход. Используют admin.html и studio.html.
+// Общий каркас админки: шапка с именем системы, навигация «Панель / Студия / Вики / Терминал»,
+// проверка прав, тема активного пилота, фон и выход. Используют admin.html и studio.html;
+// wiki.html берёт отсюда только шапку и уведомления: её видят и игроки.
 import api from './admin-api.js';
 import AdminUtils from './admin-utils.js';
 import { applyAdminTheme } from '../admin-theme.js';
@@ -8,10 +9,11 @@ import { clickSound } from '../ui-sound.js';
 const PAGES = [
     { id: 'panel', href: 'admin.html', label: 'Панель' },
     { id: 'studio', href: 'studio.html', label: 'Студия' },
+    { id: 'wiki', href: 'wiki.html', label: 'Вики' },
     { id: 'terminal', href: 'index.html', label: 'Терминал' }
 ];
 
-function renderHeader(header, page, title) {
+export function renderHeader(header, page, title, pages = PAGES) {
     header.classList.add('admin-header');
     header.textContent = '';
 
@@ -22,8 +24,8 @@ function renderHeader(header, page, title) {
 
     const nav = document.createElement('nav');
     nav.className = 'admin-nav';
-    nav.setAttribute('aria-label', 'Разделы админки');
-    PAGES.forEach(p => {
+    nav.setAttribute('aria-label', 'Разделы сайта');
+    pages.forEach(p => {
         const link = document.createElement('a');
         link.className = `admin-tab${p.id === page ? ' active' : ''}`;
         link.href = p.href;

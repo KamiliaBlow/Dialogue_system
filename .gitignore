@@ -24,6 +24,8 @@ server side/assets/images/portraits/portrait_*
 server side/assets/sounds/voices/voice_*
 server side/assets/sounds/voiceline/voiceline_*
 server side/assets/sounds/briefing/*
+server side/assets/images/wiki/*
+server side/storage/
 !server side/assets/images/avatars/.gitkeep
 !server side/assets/images/portraits/.gitkeep
 !server side/assets/sounds/voices/.gitkeep

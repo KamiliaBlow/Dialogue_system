@@ -48,6 +48,7 @@ const del = path => request(path, { method: 'DELETE' });
 const patch = (path, body) => request(path, { method: 'PATCH', body });
 const upload = (path, form, method = 'POST') => request(path, { method, form });
 const enc = encodeURIComponent;
+const fileForm = file => { const form = new FormData(); form.append('file', file); return form; };
 
 const api = {
     request, get, post, put, del, patch, upload,
@@ -141,6 +142,18 @@ const api = {
         create: data => post('/editor/choices', data),
         update: (id, data) => put(`/editor/choices/${enc(id)}`, data),
         remove: id => del(`/editor/choices/${enc(id)}`)
+    },
+
+    // ---- вики сеттинга ----
+    wiki: {
+        list: () => get('/wiki'),                                     // доступно и игрокам, если вики включена
+        settings: () => get('/editor/wiki/settings'),
+        setEnabled: enabled => put('/editor/wiki/settings', { enabled }),
+        create: data => post('/editor/wiki/entries', data),
+        update: (id, data) => put(`/editor/wiki/entries/${enc(id)}`, data),
+        remove: id => del(`/editor/wiki/entries/${enc(id)}`),
+        uploadLcp: file => upload('/editor/wiki/upload-lcp', fileForm(file)),
+        uploadImage: file => upload('/editor/wiki/upload-image', fileForm(file))
     },
 
     // ---- медиафайлы ----

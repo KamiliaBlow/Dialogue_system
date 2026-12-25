@@ -2640,3 +2640,51 @@ details.dialogue-info > summary:hover .dialogue-info-toggle { border-color: var(
 }
 .dialogue-tree-container.connecting::after { content: 'Связь: нажмите на реплику · ПКМ или Esc — отмена'; }
 .dialogue-tree-container.cutting::after { content: 'Ножницы: наведите на связь и нажмите · ПКМ или Esc — отмена'; }
+
+/* ==========================================================================
+   СИСТЕМЫ (admin.html): выключатели необязательных разделов
+   ========================================================================== */
+.system-card { max-width: 860px; }
+.system-row { display: flex; gap: 32px; align-items: flex-start; justify-content: space-between; }
+.system-text { margin: 0; max-width: 62ch; line-height: 1.6; font-size: 14px; }
+.system-switch {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 6px 0;
+    background: none;
+    border: 0;
+    color: var(--t-text);
+    font: 500 14px var(--t-font-label);
+    cursor: pointer;
+}
+.system-switch:disabled { cursor: progress; opacity: 0.6; }
+.system-switch:focus-visible { outline: 2px solid var(--t-accent); outline-offset: 4px; }
+.system-switch-state { min-width: 9ch; text-align: left; }
+/* Рубильник: ползунок с насечками, при включении дорожка заливается акцентом */
+.system-switch-track {
+    position: relative;
+    width: 76px;
+    height: 32px;
+    border: 1px solid var(--t-line);
+    background: linear-gradient(var(--t-accent), var(--t-accent)) no-repeat 0 0 / 0 100%, rgba(0, 0, 0, 0.4);
+    transition: background-size 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), border-color 0.2s;
+}
+.system-switch-thumb {
+    position: absolute;
+    inset: 3px auto 3px 3px;
+    width: 32px;
+    background: repeating-linear-gradient(90deg, transparent 0 3px, rgba(0, 0, 0, 0.45) 3px 5px) center / 15px 12px no-repeat, var(--t-dim);
+    transition: transform 0.3s cubic-bezier(0.3, 1.5, 0.5, 1), background-color 0.2s;
+}
+.system-switch:hover:not(:disabled) .system-switch-track { border-color: var(--t-accent); }
+.system-switch[aria-checked="true"] .system-switch-track { background-size: 100% 100%, auto; border-color: var(--t-accent); }
+.system-switch[aria-checked="true"] .system-switch-thumb { transform: translateX(36px); background-color: var(--t-text); }
+.system-counts { display: flex; flex-wrap: wrap; gap: 12px 36px; margin: 24px 0; }
+.system-counts dt { color: var(--t-dim); font-size: 13px; }
+.system-counts dd { margin: 4px 0 0; font: 600 22px var(--t-font-data); }
+.system-counts small { font-size: 12px; font-weight: 400; color: var(--t-dim); }
+.system-link { display: inline-block; text-decoration: none; }
+@media (max-width: 720px) { .system-row { flex-direction: column; gap: 18px; } }
+@media (prefers-reduced-motion: reduce) { .system-switch-track, .system-switch-thumb { transition: none; } }

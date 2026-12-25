@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <script>/* Страница работает внутри оболочки app.html: там играет музыка, и при переходах она не прерывается. */(function(){try{if(window.top===window&&!sessionStorage.getItem('noShell')){var p=location.pathname.split('/').pop()||'index.html';location.replace('app.html#'+p+location.search+location.hash);}}catch(e){}})();</script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Вики — Терминал GMS-4521</title>
+    <!-- Цвета, шрифты, поля и уведомления — общие с панелью; своё у вики — в wiki.css. -->
+    <link rel="stylesheet" href="styles/admin-styles.css">
+    <link rel="stylesheet" href="styles/admin-themes.css">
+    <link rel="stylesheet" href="styles/wiki.css">
+    <link rel="stylesheet" href="styles/scrollbars.css">
+    <script src="scripts/ui-scale.js"></script>
+</head>
+<body class="wiki-page">
+    <script>(function(){try{var t=localStorage.getItem('userTheme');document.body.classList.add('theme-'+(['yellow','green','ktb','horus','ssc','ha'].indexOf(t)>=0?t:'green'));}catch(e){}})();</script>
+
+    <div class="container wiki">
+        <header id="wiki-header" class="admin-header"></header>
+        <div id="wiki-notice" class="wiki-notice" hidden></div>
+
+        <div class="wiki-layout" id="wiki-layout" hidden>
+            <aside class="wiki-rail">
+                <div class="wiki-search">
+                    <input type="search" id="wiki-search" placeholder="Поиск по вики" aria-label="Поиск по вики" autocomplete="off" spellcheck="false">
+                    <kbd aria-hidden="true">/</kbd>
+                </div>
+                <nav id="wiki-nav" class="wiki-nav" aria-label="Разделы вики"></nav>
+            </aside>
+            <main id="wiki-view" class="wiki-view" tabindex="-1"></main>
+        </div>
+    </div>
+
+    <div id="wiki-peek" class="wiki-peek" role="tooltip" hidden></div>
+
+    <script type="module" src="scripts/wiki/wiki-main.js"></script>
+    <script type="module" src="scripts/music-player.js"></script>
+</body>
+</html>
